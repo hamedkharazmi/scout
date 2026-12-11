@@ -36,17 +36,41 @@ uv run --no-project --env-file .env scout monitor
 - `channels` lists joined broadcast channels. `sources add` records the newest message ID when you first select a channel. Use `backfill` for posts already present at selection.
 - Backfill collects the newest eligible posts within the requested range. `--since` is inclusive, `--until` is exclusive, and dates without an offset use UTC. An interrupted backfill can resume from its stored position when you repeat it with the same arguments.
 - `monitor` listens for live posts, reconciles on startup and reconnect, and checks history every five minutes by default. Use `--interval SECONDS` to change that. Stop it with Ctrl+C, or send SIGTERM on Linux. After a Telegram flood wait, Scout saves the retry deadline across restarts. Lost connections trigger automatic retries. Revoked sessions stop collection and require authorization.
-- Run `scout sources list` (with the same environment) from another terminal to see stored post counts and checkpoints. Stop monitoring before changing selected sources or running a backfill. `scout sources remove CHANNEL_ID` stops future collection for that source and preserves local posts and progress.
+- Run `scout sources list` (with the same environment) from another terminal to see stored post counts and checkpoints. Use the bot for source changes and scheduled backfills while monitoring. The separate CLI source changes and manual backfills require the monitor to be stopped. CLI `sources remove CHANNEL_ID` disables the source and preserves local posts and progress.
 
 The content database defaults to `data/scout.sqlite3` on Linux or WSL and `%LOCALAPPDATA%\Scout\data\scout.sqlite3` on Windows. Each row retains channel and message IDs, UTC timestamp, original text or caption, a Telegram permalink, embedded links, and available media metadata. Attachments are kept as metadata only. Scout skips protected or self-destructing content and does not synchronize edits or deletions. Remove the disposable test database after the pilot when it is no longer needed.
 
 If Telegram revokes the session, run `scout auth` again. If the old file prevents sign-in, stop Scout, set `SCOUT_TELEGRAM_SESSION_PATH` to a new private `.session` path, and authorize the same account. Leave the content database in place to recover using its checkpoints.
 
+## Telegram bot controls
+
+Install the optional aiogram dependency with `uv pip install -e '.[bot]'`. Create a dedicated bot with BotFather, then set `SCOUT_BOT_TOKEN` and the comma-separated `SCOUT_BOT_USER_IDS` in the private `.env`. Use numeric Telegram **user** IDs. Every listed user can operate Scout in their own private conversation with the bot. Keep the token local. [Telegram bot setup](https://core.telegram.org/bots/features#botfather)
+
+Run the collector and the bot in separate terminals from the same directory, using the same `SCOUT_DATA_DIR`.
+
+```sh
+uv run --no-project --env-file .env scout monitor
+uv run --no-project --env-file .env scout bot
+```
+
+Open a private chat with the bot and send `/start` or `/menu`. The inline menu links to sources, recent posts, collector health, recent errors, and backfill jobs. **Add source** uses the collector's recent list of joined channels. A newly selected channel starts from the newest ID seen at that refresh. Wait for the collector to refresh after joining a new channel. Disable a source to keep it in the list, or remove it to archive its configuration and cancel its pending work. Stored posts and recovery progress are retained.
+
+Use **Pause collection** to suspend ingestion and queued history work. Resume recovers still-visible posts. A backfill can be queued while paused. The collector processes it in bounded batches while continuing to receive live updates.
+
+```text
+/backfill CHANNEL_ID LIMIT [SINCE|-] [UNTIL|-]
+/backfill 1234567890 20 2026-12-01 2026-12-11
+```
+
+The bot accepts 1–5,000 posts, with an inclusive `SINCE` and exclusive `UNTIL`. Dates without an offset use UTC. Scout saves the job and its progress. Each channel can have one active backfill.
+
+Alerts start off globally and per source. Enable both to receive alerts for newly observed live posts, after opening the bot's private chat. Alerts contain a source label and link by default. **Include text in alerts** opts into excerpts. Opening **Recent posts** explicitly requests stored excerpts. Use those features only for sources you are permitted to display through the bot. History and recovery scans do not generate alerts. A delivery with an uncertain outcome is shown in Health and is not retried, to avoid sending a duplicate.
+
 ## Verify the proof of concept
 
-Run the automated suite with `uv run --no-project python -m unittest discover -s tests -v`. It uses synthetic Telegram objects and temporary databases. For a live test on your own channel, follow [the test procedure](docs/telegram-collection.md#live-test-procedure).
+Run the automated suite with `uv run --no-project python -m unittest discover -s tests -v`. It uses synthetic Telegram objects, simulated Bot API calls, and temporary databases. For a live collector test on your own channel, follow [the test procedure](docs/telegram-collection.md#live-test-procedure).
 
-The live proof of concept passed under Ubuntu on WSL2 with an operator-controlled channel. Native Windows and VPS operation still need verification. [Live results](docs/telegram-collection.md#live-test-results)
+The live collector and bot tests passed under Ubuntu on WSL2 with an operator-controlled channel. Native Windows and VPS operation still need verification. [Collector results](docs/telegram-collection.md#live-test-results), [Bot results](docs/telegram-collection.md#bot-integration-checks)
 
 ## Project documents
 

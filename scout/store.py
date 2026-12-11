@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .control import CONTROL_SCHEMA, Control, transaction
 from .local import prepare_database
 
 
@@ -44,6 +45,7 @@ class Backfill:
     before_id: int
     remaining: int
     limit: int
+    owner_job: int | None = None
 
 
 SCHEMA = """
@@ -52,7 +54,9 @@ CREATE TABLE IF NOT EXISTS telegram_sources (
     title TEXT NOT NULL,
     username TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
-    checkpoint INTEGER NOT NULL
+    checkpoint INTEGER NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0,
+    notifications INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS telegram_posts (
     channel_id INTEGER NOT NULL REFERENCES telegram_sources(channel_id),
@@ -70,12 +74,14 @@ CREATE TABLE IF NOT EXISTS telegram_backfills (
     until_at TEXT,
     before_id INTEGER NOT NULL,
     remaining INTEGER NOT NULL,
-    initial_limit INTEGER NOT NULL
+    initial_limit INTEGER NOT NULL,
+    owner_job INTEGER
 );
 CREATE TABLE IF NOT EXISTS telegram_rate_limit (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     retry_after REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS telegram_newest_posts ON telegram_posts (posted_at DESC, message_id DESC);
 """
 
 
@@ -84,18 +90,30 @@ class Store:
         self.db = connection
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.executescript(SCHEMA)
+        self.db.executescript(SCHEMA + CONTROL_SCHEMA)
+        with transaction(self.db):
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(telegram_sources)")}
+            for column in ("removed", "notifications"):
+                if column not in columns:
+                    self.db.execute(f"ALTER TABLE telegram_sources ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(telegram_backfills)")}
+            if "owner_job" not in columns:
+                self.db.execute("ALTER TABLE telegram_backfills ADD COLUMN owner_job INTEGER")
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(telegram_notifications)")}
+            if "retry_canceled" not in columns:
+                self.db.execute("ALTER TABLE telegram_notifications ADD COLUMN retry_canceled INTEGER NOT NULL DEFAULT 0")
+        self.control = Control(self.db)
 
     def sources(self, *, counts=False) -> list[Source]:
         query = """
             SELECT channel_id, title, username, checkpoint, 0 AS post_count
-            FROM telegram_sources WHERE enabled = 1 ORDER BY channel_id
+            FROM telegram_sources WHERE enabled = 1 AND removed = 0 ORDER BY channel_id
         """
         if counts:
             query = """
                 SELECT s.channel_id, s.title, s.username, s.checkpoint,
                     (SELECT count(*) FROM telegram_posts p WHERE p.channel_id = s.channel_id) AS post_count
-                FROM telegram_sources s WHERE s.enabled = 1 ORDER BY s.channel_id
+                FROM telegram_sources s WHERE s.enabled = 1 AND s.removed = 0 ORDER BY s.channel_id
             """
         return [
             Source(Channel(row["channel_id"], row["title"], row["username"]), row["checkpoint"], row["post_count"])
@@ -109,27 +127,26 @@ class Store:
                 INSERT INTO telegram_sources (channel_id, title, username, checkpoint)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT (channel_id) DO UPDATE SET
-                    title = excluded.title, username = excluded.username, enabled = 1
+                    title = excluded.title, username = excluded.username, enabled = 1, removed = 0
                 """,
                 (channel.id, channel.title, channel.username, baseline),
             )
 
     def disable_source(self, channel_id: int) -> bool:
-        with self.db:
-            return self.db.execute(
-                "UPDATE telegram_sources SET enabled = 0 WHERE channel_id = ? AND enabled = 1",
-                (channel_id,),
-            ).rowcount == 1
+        return self.control.change_source(channel_id, "disable")
 
-    def save_posts(self, posts, *, progress: tuple[int, int] | None = None):
-        with self.db:
-            self._insert_posts(posts)
+    def save_posts(self, posts, *, progress: tuple[int, int] | None = None, managed_channel=None, notify=False):
+        with transaction(self.db):
+            if managed_channel is not None and not self.control.can_collect(managed_channel):
+                return False
+            self._insert_posts(posts, notify=notify)
             if progress is not None:
                 channel_id, message_id = progress
                 self.db.execute(
                     "UPDATE telegram_sources SET checkpoint = max(checkpoint, ?) WHERE channel_id = ?",
                     (message_id, channel_id),
                 )
+            return True
 
     def backfill(self, channel_id: int) -> Backfill | None:
         row = self.db.execute(
@@ -137,15 +154,31 @@ class Store:
         ).fetchone()
         return Backfill(*row) if row is not None else None
 
-    def start_backfill(self, job: Backfill):
-        with self.db:
+    def start_backfill(self, job: Backfill, *, job_id: int | None = None):
+        with transaction(self.db):
+            if job_id is not None and not self.control.job_can_run(job_id, job.channel_id):
+                return False
+            if job_id is None and (
+                not self.control.can_collect(job.channel_id) or self.control.active_backfill(job.channel_id) is not None
+            ):
+                return False
             self.db.execute(
-                "INSERT INTO telegram_backfills VALUES (?, ?, ?, ?, ?, ?)",
-                (job.channel_id, job.since, job.until, job.before_id, job.remaining, job.limit),
+                "INSERT INTO telegram_backfills VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (job.channel_id, job.since, job.until, job.before_id, job.remaining, job.limit, job_id),
             )
+            return True
 
-    def save_backfill(self, channel_id: int, posts, *, before_id: int, remaining: int):
-        with self.db:
+    def save_backfill(self, channel_id: int, posts, *, before_id: int, remaining: int, job_id: int | None = None):
+        with transaction(self.db):
+            if job_id is not None and not self.control.job_can_run(job_id, channel_id):
+                return False
+            if job_id is None and (
+                not self.control.can_collect(channel_id)
+                or self.db.execute(
+                    "SELECT 1 FROM telegram_backfills WHERE channel_id = ? AND owner_job IS NULL", (channel_id,)
+                ).fetchone() is None
+            ):
+                return False
             self._insert_posts(posts)
             if remaining:
                 self.db.execute(
@@ -154,6 +187,9 @@ class Store:
                 )
             else:
                 self.db.execute("DELETE FROM telegram_backfills WHERE channel_id = ?", (channel_id,))
+                if job_id is not None:
+                    self.db.execute("UPDATE telegram_backfill_jobs SET status = 'done' WHERE id = ?", (job_id,))
+            return True
 
     def rate_delay(self) -> float:
         row = self.db.execute("SELECT retry_after FROM telegram_rate_limit WHERE id = 1").fetchone()
@@ -169,25 +205,29 @@ class Store:
                 (time.time() + seconds,),
             )
 
-    def _insert_posts(self, posts):
-        self.db.executemany(
-            """
+    def _insert_posts(self, posts, *, notify=False):
+        insert = """
             INSERT INTO telegram_posts VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (channel_id, message_id) DO NOTHING
-            """,
+        """
+        values = (
             (
-                (
-                    post.channel_id,
-                    post.message_id,
-                    post.posted_at.astimezone(UTC).isoformat(),
-                    post.text,
-                    post.permalink,
-                    json.dumps(post.links),
-                    json.dumps(post.media) if post.media is not None else None,
-                )
-                for post in posts
-            ),
+                post.channel_id,
+                post.message_id,
+                post.posted_at.astimezone(UTC).isoformat(),
+                post.text,
+                post.permalink,
+                json.dumps(post.links),
+                json.dumps(post.media) if post.media is not None else None,
+            )
+            for post in posts
         )
+        if not notify:
+            self.db.executemany(insert, values)
+            return
+        for row in values:
+            if self.db.execute(insert, row).rowcount:
+                self.control.enqueue_notifications(row[0], row[1])
 
 
 @contextmanager
@@ -195,6 +235,7 @@ def open_store(path: Path):
     prepare_database(path)
     connection = sqlite3.connect(path)
     try:
+        connection.execute("PRAGMA journal_mode = WAL")
         yield Store(connection)
     finally:
         connection.close()

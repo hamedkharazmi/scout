@@ -16,7 +16,11 @@ Scout monitors selected Telegram channels, X accounts, YouTube channels, and oth
 
 Demonstrate collection of a bounded Telegram history and new posts into local SQLite. Start with one operator-controlled test channel containing synthetic text. The demonstration passes when a restart recovers missed posts that are still available, overlapping reads produce one row per post, and credential problems stop collection with a clear status. This is a collection-only test with no Telegram account mutations.
 
-The operator approved Telethon. The collection CLI passed the live proof of concept on an operator-controlled test channel. AI processing, the Telegram bot, and additional platform collectors are deferred.
+The operator approved Telethon. The collection CLI passed the live proof of concept on an operator-controlled test channel.
+
+## Telegram bot control
+
+Authorized Telegram users can manage joined channels, pause and resume collection, request bounded history, inspect recent posts and collector health, and opt into alerts. The bot and collector can restart independently with shared local configuration and backfill progress. Raw-text alerts start disabled. AI processing and additional platform collectors are deferred.
 
 ## Open product decisions
 

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from scout.cli import main
 from scout.collection import backfill, monitor, reconcile
+from scout.control import JoinedChannel
 from scout.store import Channel, Post, open_store
 from scout.telegram import AuthorizationRequired, ConnectionLost, HistoryItem, RateLimited
 
@@ -45,6 +46,9 @@ class FakeTelegram:
 
     async def channels(self, wanted=None):
         return [CHANNEL] if wanted is None or CHANNEL.id in wanted else []
+
+    async def catalog(self):
+        return [JoinedChannel(CHANNEL.id, CHANNEL.title, CHANNEL.username, max((p.message_id for p in self.posts), default=0))]
 
     async def head(self, channel_id, *, before_date=None):
         return max(

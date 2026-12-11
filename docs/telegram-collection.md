@@ -45,4 +45,10 @@ One synthetic post arrived while Scout was stopped. Startup reconciliation recov
 
 An unsigned test session reached Telegram and produced Scout's reauthorization exit status. Revocation and flood waits were exercised in the automated suite. All 20 automated tests passed. The authorized session remained available for subsequent use.
 
+## Bot integration checks
+
+The bot milestone was exercised against the existing test channel in an isolated database. Simulated private Bot API updates drove source selection, pause and resume, a date-bounded backfill, replay, recent posts, health, and enabling and disabling a source. The collector fetched the synthetic backfill from Telegram in a separate process, and replay preserved one job and two stored posts. The automated suite also covers unauthorized messages and callbacks, SQLite migration, backfill restart, live ingestion during pending history, and notification recovery.
+
+Telegram accepted the bot's private menu reply and backfill acknowledgement for the allowlisted operator. The requested backfill stored two synthetic posts, and a new post published while the collector was running produced one metadata-only alert through the Bot API. Replaying that post created no additional row or delivery. The bot and collector shut down cleanly, and the test database was removed. Alerts and raw text were disabled by default in the test database.
+
 Successful results qualify the collection method for a broader pilot. Production retention, resource targets, the general job queue, and service supervision belong to the next milestone.

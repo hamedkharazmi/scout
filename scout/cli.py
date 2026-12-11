@@ -40,6 +40,7 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("auth", help="authorize a local Telegram user session")
     commands.add_parser("channels", help="list joined broadcast channels")
+    commands.add_parser("bot", help="run the private Telegram Bot API controls")
 
     sources = commands.add_parser("sources", help="manage the monitored channel allowlist")
     actions = sources.add_subparsers(dest="source_action", required=True)
@@ -65,7 +66,11 @@ def channel_line(channel):
 
 async def telegram_command(args, config: TelegramConfig, store: Store):
     if args.command == "monitor":
-        await monitor(lambda: TelegramCollector(config, receive_updates=True), store, args.interval)
+        await monitor(
+            lambda: TelegramCollector(config, receive_updates=True, allowed=store.control.can_collect),
+            store,
+            args.interval,
+        )
         return
 
     delay = store.rate_delay()
@@ -89,6 +94,8 @@ async def telegram_command(args, config: TelegramConfig, store: Store):
         elif args.command == "backfill":
             if not any(source.channel.id == args.channel_id for source in store.sources()):
                 raise ScoutError("Select the channel first with 'scout sources add CHANNEL_ID'.")
+            if store.control.active_backfill(args.channel_id) is not None:
+                raise ScoutError("This channel has a queued bot backfill. Run 'scout monitor' to process it.")
             await telegram.channels({args.channel_id})
             count = await backfill(telegram, store, args.channel_id, args.limit, args.since, args.until)
             print(f"Backfill covered {count} eligible posts in channel {args.channel_id}.")
@@ -99,7 +106,7 @@ async def telegram_command(args, config: TelegramConfig, store: Store):
         await telegram.close()
 
 
-async def run_with_signals(args, config, store):
+async def run_with_signals(work):
     loop = asyncio.get_running_loop()
     loop.set_exception_handler(lambda _loop, _context: print("A background Telegram task failed.", file=sys.stderr))
     stopping = False
@@ -113,7 +120,7 @@ async def run_with_signals(args, config, store):
     if os.name != "nt":
         loop.add_signal_handler(signal.SIGTERM, stop)
     try:
-        await telegram_command(args, config, store)
+        await work
     except asyncio.CancelledError:
         if not stopping:
             raise
@@ -137,6 +144,14 @@ def main(argv=None) -> int:
     data_dir = Path(os.environ.get("SCOUT_DATA_DIR") or default_dir).expanduser().absolute()
     db_path = data_dir / "scout.sqlite3"
     try:
+        if args.command == "bot":
+            try:
+                from .bot import run_bot
+            except ImportError:
+                raise ScoutError("Install Scout with its bot extra before running 'scout bot'.") from None
+            with exclusive_use(data_dir / "scout.bot.lock"), open_store(db_path) as store:
+                asyncio.run(run_with_signals(run_bot(store.control)))
+            return 0
         if args.command == "sources" and args.source_action == "list":
             with open_store(db_path) as store:
                 for source in store.sources(counts=True):
@@ -156,9 +171,11 @@ def main(argv=None) -> int:
             path = config.session_path
             with exclusive_use(path.with_name(path.name + ".lock")):
                 if args.command != "auth" and not path.is_file():
+                    if args.command == "monitor":
+                        store.control.set_state("auth_required")
                     raise AuthorizationRequired()
                 prepare_database(path)
-                asyncio.run(run_with_signals(args, config, store))
+                asyncio.run(run_with_signals(telegram_command(args, config, store)))
         return 0
     except (KeyboardInterrupt, EOFError):
         print("Scout stopped.", file=sys.stderr)

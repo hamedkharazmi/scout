@@ -1,6 +1,7 @@
 # Local configuration and credentials
 .env*
 !/.env.example
+*.sw?
 *.pem
 *.key
 *.pfx
@@ -17,6 +18,7 @@
 *.sqlite3
 *.sqlite3-*
 *.sqlite3.lock
+scout.bot.lock
 *.session
 *.session-*
 *.session.*

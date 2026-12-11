@@ -7,10 +7,11 @@ import sys
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from telethon import TelegramClient, errors, events, types
 
+from .control import JoinedChannel, history_offset
 from .local import ScoutError, TelegramConfig
 from .store import Channel, Post
 
@@ -136,7 +137,7 @@ def normalize(entity, message) -> Post | None:
 
 
 class TelegramCollector:
-    def __init__(self, config: TelegramConfig, *, receive_updates=False):
+    def __init__(self, config: TelegramConfig, *, receive_updates=False, allowed=None):
         logger = logging.getLogger("scout.telegram.client")
         logger.setLevel(logging.CRITICAL + 1)
         logger.propagate = False
@@ -156,7 +157,9 @@ class TelegramCollector:
             base_logger=logger,
         )
         self.client.session.save_entities = False
+        self.allowed = allowed
         self.entities: dict[int, types.Channel] = {}
+        self.heads: dict[int, int] = {}
         self.callback_error = None
 
     async def connection(self, *, authenticate=False):
@@ -203,15 +206,25 @@ class TelegramCollector:
 
     async def channels(self, wanted: set[int] | None = None) -> list[Channel]:
         found = {}
+        heads = {}
         with telegram_errors():
             async for dialog in timed_iteration(self.client.iter_dialogs(ignore_migrated=True)):
                 entity = dialog.entity
                 if broadcast_channel(entity) and (wanted is None or entity.id in wanted):
                     found[entity.id] = entity
+                    heads[entity.id] = getattr(getattr(dialog, "message", None), "id", 0)
                     if found.keys() == wanted:
                         break
         self.entities = found
+        self.heads = heads
         return [describe(entity) for entity in found.values()]
+
+    async def catalog(self) -> list[JoinedChannel]:
+        return [
+            JoinedChannel(channel.id, channel.title, channel.username, self.heads[channel.id])
+            for channel in await self.channels()
+            if not self.entities[channel.id].noforwards
+        ]
 
     def entity(self, channel_id: int) -> types.Channel:
         entity = self.entities.get(channel_id)
@@ -221,9 +234,7 @@ class TelegramCollector:
 
     async def head(self, channel_id: int, *, before_date: datetime | None = None) -> int:
         entity = self.entity(channel_id)
-        offset = before_date
-        if offset is not None and offset.microsecond:
-            offset = offset.replace(microsecond=0) + timedelta(seconds=1)
+        offset = history_offset(before_date)
         with telegram_errors():
             messages = aiter(self.client.iter_messages(entity, limit=1, offset_date=offset))
             message = await asyncio.wait_for(anext(messages, None), RPC_TIMEOUT_SECONDS)
@@ -251,6 +262,8 @@ class TelegramCollector:
             if entity is None or (event.chat is not None and getattr(event.chat, "noforwards", False)):
                 return
             try:
+                if self.allowed is not None and not self.allowed(peer.channel_id):
+                    return
                 post = normalize(entity, event.message)
                 if post is not None:
                     receive_post(post)
