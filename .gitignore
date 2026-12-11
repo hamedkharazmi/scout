@@ -1,0 +1,37 @@
+# Local configuration and credentials
+.env*
+!/.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+/secrets/
+/.aws/
+
+# Runtime state, SQLite sidecars, and Telegram sessions
+/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.lock
+*.session
+*.session-*
+*.session.*
+*.log
+
+# Python and editor artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+/.idea/
+/.vscode/
+/build/
+/dist/
+*.egg-info/

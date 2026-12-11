@@ -1,0 +1,25 @@
+# Scout product requirements
+
+## Product vision
+
+Scout monitors selected Telegram channels, X accounts, YouTube channels, and other social sources for one operator. It backfills accessible history and follows new posts continuously. Configurable editorial rules select promising material. Interchangeable AI providers will help investigate and verify claims where source terms and permissions allow. Scout will deliver qualified opportunities to a Telegram bot where the operator can manage sources, schedules, editorial rules, and feedback. Source discovery and draft creation are later capabilities.
+
+## Requirements
+
+- Run continuously on a low-resource Linux VPS and support development on Windows.
+- Use Python with independent, replaceable collectors, SQLite persistence, event-driven processing, and a persistent job queue that recovers after restart.
+- Prefer free services and existing subscriptions. Adding a paid API requires explicit approval.
+- Protect credentials, scope collection to configured sources, and treat all external content as untrusted data.
+- Preserve source provenance so the operator can inspect the original item and any later verification evidence.
+
+## First milestone
+
+Demonstrate collection of a bounded Telegram history and new posts into local SQLite. Start with one operator-controlled test channel containing synthetic text. The demonstration passes when a restart recovers missed posts that are still available, overlapping reads produce one row per post, and credential problems stop collection with a clear status. This is a collection-only test with no Telegram account mutations.
+
+The operator approved Telethon. The collection CLI passed the live proof of concept on an operator-controlled test channel. AI processing, the Telegram bot, and additional platform collectors are deferred.
+
+## Open product decisions
+
+- Confirm which channels and content uses are permitted for ongoing collection and agree on retention before using real sources.
+- Determine whether Telegram-derived content can participate in AI-assisted verification under Telegram's current terms for the intended workflow. Keep that workflow disabled for Telegram data until the applicable permission is established. See the [Telegram terms analysis](docs/telegram-collection.md#terms-and-data-access).
+- Set production targets for source count, ingestion delay, and recovery after downtime using measurements from the pilot.
