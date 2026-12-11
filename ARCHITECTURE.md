@@ -37,7 +37,15 @@ The queue records an immutable rule version and enforces one job and one stored 
 
 The Codex subprocess runs under bubblewrap with a filesystem separate from Scout, an empty inherited environment, a read-only mount of the exact Codex sign-in cache, and temporary input and output paths. The CLI safety profile disables tools, and its command namespace has networking disabled. Codex itself uses host network access for authentication and inference. The bot and collector credentials and production database stay outside this mount namespace.
 
-Disabling AI processing stops new claims. An already submitted request may finish. Investigation, evidence retrieval, and publication remain separate future stages.
+Disabling AI processing stops new claims. An already submitted request may finish.
+
+## Investigation worker
+
+`scout research worker` holds its own process lock and shares Scout's SQLite database. It admits independently authored synthetic candidates directly or by completed editorial ID. An optional auto-admission pass applies score thresholds and records which editorial results it considered. It tolerates editorial jobs finishing out of order. Investigation has separate enable, depth, retry, usage and provider-hold controls.
+
+The queue deduplicates normalized claims and source plans, persists claims and observations with timestamps, and records completed research independently of subsequent operator decisions. Rate limits, request budgets, and transient failures retain pending work. Per-job observations survive budget windows and restarts, including permanent lookup misses. A separate expiring cache shares successful document retrieval across jobs. The bot stores review decisions and optional feedback without changing editorial rules.
+
+The default provider uses curated discovery, allowlisted public documents and documented GitHub metadata. Its subprocess receives only a URL and hostname policy. The default production lookup refuses redirects, pins a verified public destination using TLS, enforces a response bound, and has a killable deadline. Each reserved request authorizes a single GET. Reviewed source and claim rules are configured separately from candidate and page data. The verifier derives observations from fetched text and never asks a model to supply evidence. [Evidence and benchmarking](docs/investigation.md)
 
 ## Data and credentials
 

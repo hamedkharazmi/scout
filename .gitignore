@@ -21,6 +21,7 @@ auth.json
 *.sqlite3.lock
 scout.bot.lock
 scout.ai.lock
+scout.research.lock
 *.session
 *.session-*
 *.session.*

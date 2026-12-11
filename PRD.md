@@ -31,3 +31,7 @@ Evaluate independently authored synthetic fixtures against versioned editorial r
 - Confirm which channels and content uses are permitted for ongoing collection and agree on retention before using real sources.
 - Determine whether Telegram-derived content can participate in AI-assisted verification under Telegram's current terms for the intended workflow. Keep that workflow disabled for Telegram data until the applicable permission is established. See the [Telegram terms analysis](docs/telegram-collection.md#terms-and-data-access).
 - Set production targets for source count, ingestion delay, and recovery after downtime using measurements from the pilot.
+
+## Investigation and verification
+
+Independently authored synthetic candidates can enter a separate investigation queue using editorial scores or an explicit operator request. Reports retain individual claims, attributable public evidence, limitations, and suggested next actions. Operator decisions and feedback are saved for review. Automated hands-on execution, publication, and Telegram-sourced AI analysis remain outside scope.

@@ -7,7 +7,7 @@
 | 2. Telegram bot control | Private control menus, source management, durable backfill jobs, collector health, and opt-in alerts | Complete. The controlled-channel test verified a private bot reply, a two-post backfill, and delivery of one metadata-only alert. |
 | 3. AI provider and editorial filtering | Codex CLI and mock providers, versioned rules, fixture-only processing, and bot controls | Synthetic Codex execution and offline reliability verified. Target VPS operation remains unverified. |
 | 3.1. AI efficiency and reliability | Batching, preprocessing, usage controls and Codex isolation | Benchmarked sizes 1–20, verified selective retry and restart, and exercised real private Bot API responses and edits with synthetic callbacks. |
-| 4. AI-assisted investigation | Claim verification and evidence capture for eligible sources | Each enabled source has a documented basis for AI processing, and outputs retain evidence and attribution. |
+| 4. Investigation and verification | Independent queue, public research, claim evidence, budgets, and operator review | Verified against synthetic fixtures and public Python and GitHub sources. Codex web search remains unavailable in the isolated probe. |
 | 5. More sources and editorial features | X, YouTube, other eligible collectors, source discovery, and drafting | Each addition has a documented access method, terms, budget, and recovery behavior. |
 
-The [collector and bot results](docs/telegram-collection.md#live-test-results) and [editorial test procedure](docs/editorial-provider.md) record the verified scenarios.
+The [collector and bot results](docs/telegram-collection.md#live-test-results), [editorial tests](docs/editorial-provider.md), and [investigation benchmarks](docs/investigation.md) record the verified scenarios.

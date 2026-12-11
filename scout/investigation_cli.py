@@ -1,0 +1,100 @@
+"""Local controls for fixture-only public research."""
+
+import asyncio
+import json
+from pathlib import Path
+
+from .investigation_worker import PublicResearchProvider, run_investigations
+from .local import ScoutError, exclusive_use
+from .research import read_candidate
+from .store import open_store
+
+
+def add_parser(commands, positive_int):
+    research = commands.add_parser("research", help="manage the independent investigation queue")
+    actions = research.add_subparsers(dest="research_action", required=True)
+    for name in ("status", "enable", "disable"):
+        actions.add_parser(name)
+    config = actions.add_parser("configure", help="set editorial thresholds, budgets, depth, or cache TTL")
+    config.add_argument("--auto", choices=("on", "off"))
+    for name in ("relevance", "usefulness", "depth", "max-depth", "call-budget", "request-budget", "ttl-seconds"):
+        config.add_argument(f"--{name}", type=int)
+    queue = actions.add_parser("list")
+    queue.add_argument("state", choices=("pending", "done", "failed"))
+    for action, help_text in (
+        ("request", "request a completed eligible editorial ID"), ("deeper", "investigate a report more deeply"),
+        ("retry", "retry a failed investigation"), ("report", "view a report and its evidence"),
+    ):
+        actions.add_parser(action, help=help_text).add_argument("id", type=positive_int)
+    fixture = actions.add_parser("add-fixture", help="request investigation of a local synthetic JSON file")
+    fixture.add_argument("file", type=Path)
+    fixture.add_argument("--synthetic", action="store_true", required=True)
+    worker = actions.add_parser("worker", help="run bounded public research")
+    worker.add_argument("--allow-host", action="append", default=[], help="add a permitted public HTTPS host")
+    worker.add_argument("--catalog", type=Path, help="operator-reviewed public sources and claim match rules")
+    worker.add_argument("--timeout", type=positive_int, default=55)
+    worker.add_argument("--once", action="store_true")
+
+
+def run_command(args, data_dir, db_path, run_with_signals):
+    action = args.research_action
+    if action == "worker":
+        if args.timeout > 180:
+            raise ScoutError("Use an investigation deadline of at most 180 seconds.")
+        reviewed = ()
+        if args.catalog is not None:
+            data = read_json(args.catalog, 128_000)
+            if not isinstance(data, list) or len(data) > 50:
+                raise ScoutError("Provide a reviewed catalog array with at most 50 entries.")
+            reviewed = tuple(map(read_candidate, data))
+        try:
+            provider = PublicResearchProvider(args.allow_host, reviewed)
+        except ValueError:
+            raise ScoutError("Use valid public DNS hostnames for the research allowlist.") from None
+        with exclusive_use(data_dir / "scout.research.lock"), open_store(db_path) as store:
+            asyncio.run(run_with_signals(run_investigations(
+                store.investigation, provider, timeout=args.timeout, once=args.once
+            )))
+        return
+    with open_store(db_path) as store:
+        research = store.investigation
+        if action in ("enable", "disable"):
+            research.set_enabled(action == "enable")
+            print(f"Research {action}d.")
+        elif action == "configure":
+            names = ("auto", "relevance", "usefulness", "depth", "max_depth", "call_budget", "request_budget", "ttl_seconds")
+            values = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
+            if "auto" in values:
+                values["auto"] = values["auto"] == "on"
+            research.settings_update(**values)
+            print(json.dumps(research.status(), indent=2))
+        elif action in ("request", "deeper", "add-fixture"):
+            if action == "request":
+                job_id, created = research.request_editorial(args.id, None)
+            elif action == "deeper":
+                job_id, created = research.request_deeper(args.id)
+            else:
+                job_id, created = research.request_fixture(read_candidate(read_json(args.file, 32_000)))
+            print(f"Investigation #{job_id} {'queued' if created else 'already exists'}.")
+        elif action == "retry":
+            if not research.retry(args.id):
+                raise ScoutError("There is no eligible failed investigation to retry.")
+            print(f"Investigation #{args.id} queued.")
+        elif action == "report":
+            report = research.report(args.id)
+            if report is None:
+                raise ScoutError("Choose a completed investigation.")
+            print(json.dumps(report, indent=2))
+        else:
+            print(json.dumps(research.status() if action == "status" else research.list_jobs(args.state, 20), indent=2))
+
+
+def read_json(path: Path, limit: int):
+    with path.open("rb") as file:
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise ScoutError("The investigation JSON file exceeds its byte limit.")
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError):
+        raise ScoutError("Provide a valid UTF-8 investigation JSON file.") from None

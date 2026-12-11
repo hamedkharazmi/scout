@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .collection import backfill, monitor
 from .editorial_cli import add_parser as add_editorial_parser, run_command as run_editorial_command
+from .investigation_cli import add_parser as add_investigation_parser, run_command as run_investigation_command
 from .local import ScoutError, TelegramConfig, exclusive_use, prepare_database
 from .store import Store, open_store
 from .telegram import AuthorizationRequired, RateLimited, SourceUnavailable, TelegramCollector
@@ -58,6 +59,7 @@ def parser() -> argparse.ArgumentParser:
     watch = commands.add_parser("monitor", help="collect live posts and recover missed history")
     watch.add_argument("--interval", type=positive_int, default=300, help="seconds between reconciliations (default 300)")
     add_editorial_parser(commands, positive_int)
+    add_investigation_parser(commands, positive_int)
     return root
 
 
@@ -146,6 +148,9 @@ def main(argv=None) -> int:
     data_dir = Path(os.environ.get("SCOUT_DATA_DIR") or default_dir).expanduser().absolute()
     db_path = data_dir / "scout.sqlite3"
     try:
+        if args.command == "research":
+            run_investigation_command(args, data_dir, db_path, run_with_signals)
+            return 0
         if args.command == "ai":
             run_editorial_command(args, data_dir, db_path, run_with_signals)
             return 0

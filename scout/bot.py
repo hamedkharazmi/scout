@@ -17,6 +17,8 @@ from aiogram.utils.token import TokenValidationError
 
 from .control import HEARTBEAT_STALE_AFTER
 from .editorial_store import EditorialStore
+from .investigation_store import InvestigationStore
+from .research import public_url
 from .local import ScoutError
 
 PAGE_SIZE = 8
@@ -118,6 +120,7 @@ def home(control):
         [("Recent posts", "posts"), ("Health", "health")],
         [("Backfill", "backfill"), ("Jobs", "jobs")],
         [("AI editorial", "ai")],
+        [("Investigations", "investigations")],
         [("Resume collection", "setting:resume")] if state.paused else [("Pause collection", "setting:pause")],
         [("Enable notifications", "setting:notify_on")] if not state.notifications else
         [("Disable notifications", "setting:notify_off")],
@@ -219,6 +222,82 @@ def backfill_help(channel_id="CHANNEL_ID"):
     )
 
 
+def investigation_page(control, action="home"):
+    store = InvestigationStore(control.db)
+    if action == "home":
+        status = store.status()
+        lines = ["Investigations", f"Enabled: {'yes' if status['enabled'] else 'no'}",
+                 f"Queued {status['queued']} · Running {status['running']} · Failed {status['failed']} · Done {status['done']}",
+                 f"Requests {status['requests']} · Calls {status['calls']} · Duration {status['duration_ms']} ms",
+                 f"Daily caps {status['call_budget'] or 'unlimited'} calls · {status.get('request_budget', 0) or 'unlimited'} requests",
+                 f"Depth {status['depth']} · Max {status.get('max_depth', '—')} · Hold until {utc_display(status['hold']) if status['hold'] else 'none'}",
+                 "Use /investigate EDITORIAL_ID for a registered synthetic candidate."]
+        return "\n".join(lines), keyboard([
+            [("Pending", "investigation:list:pending"), ("Reports", "investigation:list:done"), ("Failed", "investigation:list:failed")],
+            [("Enable" if not status["enabled"] else "Disable", f"investigation:toggle:{int(not status['enabled'])}")],
+            [("Menu", "home")],
+        ])
+    if action.startswith("list:"):
+        state = action.split(":", 1)[1]
+        rows = store.list_jobs(state, 8)
+        lines = [f"{state.title()} investigations"]
+        buttons = []
+        for job in rows:
+            lines.append(f"#{job['id']} · {clean_text(job['name'], 60)} · {job['state']}" + (f" · {clean_text(job['error'], 80)}" if job.get('error') else ""))
+            if job["state"] == "done":
+                buttons.append([(f"Report #{job['id']}", f"investigation:report:{job['id']}")])
+            elif job["state"] == "failed":
+                buttons.append([(f"Retry #{job['id']}", f"investigation:retry:{job['id']}")])
+        buttons.append([("Investigations", "investigations")])
+        return "\n".join(lines), keyboard(buttons)
+    if action.startswith("report:"):
+        job_id = positive(action.split(":", 1)[1])
+        report = store.report(job_id)
+        if report is None:
+            raise ScoutError("Investigation report is unavailable.")
+        lines = [f"Investigation #{job_id}", f"Summary: {clean_text(report.get('summary'), 350)}",
+                 f"Practical value: {clean_text(report.get('practical_value'), 250)}",
+                 f"Limitations: {' / '.join(clean_text(x, 90) for x in report.get('limitations', [])[:4]) or 'None'}",
+                 f"Questions: {' / '.join(clean_text(x, 90) for x in report.get('questions', [])[:4]) or 'None'}",
+                 f"Candidate's source: {clean_text(report.get('original_source'), 300) or 'Unconfirmed'}",
+                 f"Verified: {clean_text(report.get('verified_at'), 40)} · Document review",
+                 f"Next: {clean_text(report.get('next_action'), 150)}"]
+        recent = report.get("decisions", [])
+        if recent:
+            lines.append(f"Latest operator decision: {clean_text(recent[0]['action'], 50)}")
+        buttons = [[(title, f"investigation:decision:{job_id}:{value}") for title, value in (("Approve", "approve"), ("Reject", "reject"), ("Hands on", "hands_on"))], [("Investigations", "investigations")]]
+        for index, claim in enumerate(report.get("claims", [])[:12], 1):
+            lines.append(f"Claim {index} · {clean_text(claim.get('status'), 30)} · {clean_text(claim.get('text'), 100)}")
+        for start in range(1, len(report.get("claims", [])) + 1, 3):
+            buttons.insert(-1, [(f"Claim {index}", f"investigation:claim:{job_id}:{index}")
+                               for index in range(start, min(start + 3, len(report["claims"]) + 1))])
+        job = store.job(job_id)
+        if job and job.get("state") == "done":
+            buttons.insert(0, [("Investigate deeper", f"investigation:deeper:{job_id}")])
+        return "\n".join(lines), keyboard(buttons)
+    if action.startswith("claim:"):
+        _, raw_id, raw_index = action.split(":")
+        job_id, index = positive(raw_id), positive(raw_index)
+        report = store.report(job_id)
+        if report is None or index > len(report["claims"]):
+            raise ScoutError("Investigation claim is unavailable.")
+        claim = report["claims"][index - 1]
+        lines = [f"Claim {index} · {clean_text(claim['status'], 32)}", clean_text(claim["text"], 210),
+                 clean_text(claim["reason"], 220)]
+        if claim.get("independent_corroboration"):
+            lines.append("Publisher documentation and a distinct independent source agree.")
+        for evidence in claim["evidence"][:6]:
+            try:
+                url = public_url(evidence.get("url"))
+            except ScoutError:
+                continue
+            if len(url) <= 240:
+                lines.append(f"{clean_text(evidence['kind'], 20)} · {clean_text(evidence.get('checked_at'), 30)}\n"
+                             f"{url}\n{clean_text(evidence.get('excerpt'), 90)}")
+        return "\n".join(lines), keyboard([[("Report", f"investigation:report:{job_id}")]])
+    raise ValueError
+
+
 def editorial_page(control, action="ai"):
     store = EditorialStore(control.db)
     if action == "ai":
@@ -292,13 +371,39 @@ def editorial_page(control, action="ai"):
     raise ValueError
 
 
-def callback_view(control, data: str):
+def callback_view(control, data: str, *, user_id=None, request_key=None):
     parts = data.split(":")
     action = parts[0]
     if data == "home":
         return home(control)
     if data == "ai":
         return editorial_page(control)
+    if data == "investigations":
+        return investigation_page(control)
+    if action == "investigation" and len(parts) == 3 and parts[1] == "toggle" and parts[2] in ("0", "1"):
+        InvestigationStore(control.db).set_enabled(parts[2] == "1")
+        return investigation_page(control)
+    if action == "investigation" and len(parts) == 3 and parts[1] == "report":
+        return investigation_page(control, f"report:{positive(parts[2])}")
+    if action == "investigation" and len(parts) == 3 and parts[1] == "list" and parts[2] in ("pending", "done", "failed"):
+        return investigation_page(control, f"list:{parts[2]}")
+    if action == "investigation" and len(parts) == 4 and parts[1] == "claim":
+        return investigation_page(control, f"claim:{positive(parts[2])}:{positive(parts[3])}")
+    if action == "investigation" and len(parts) == 3 and parts[1] == "deeper":
+        if request_key is None:
+            raise ValueError
+        new_job, created = InvestigationStore(control.db).request_deeper(positive(parts[2]), request_key)
+        return f"Investigation #{new_job} {'queued' if created else 'already requested'}.", keyboard([[('Investigations', 'investigations')]])
+    if action == "investigation" and len(parts) == 3 and parts[1] == "retry":
+        job_id = positive(parts[2])
+        if not InvestigationStore(control.db).retry(job_id):
+            raise ScoutError("This investigation is no longer failed.")
+        return investigation_page(control)
+    if action == "investigation" and len(parts) == 4 and parts[1] == "decision" and parts[3] in ("approve", "reject", "hands_on"):
+        if user_id is None:
+            raise ValueError
+        InvestigationStore(control.db).decision(positive(parts[2]), user_id, parts[3])
+        return investigation_page(control, f"report:{positive(parts[2])}")
     if action == "editorial" and len(parts) == 2 and parts[1] in ("rules", "results", "failed", "usage"):
         return editorial_page(control, parts[1])
     if data == "editorial:resume_limit_confirm":
@@ -375,6 +480,45 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
             body = str(error)
         await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
 
+    @dp.message(Command("investigate"))
+    async def investigate_command(message: Message, event_update: Update):
+        if not message.from_user or not allowed_message(message, message.from_user.id):
+            return
+        control.register_user(message.from_user.id)
+        parts = (message.text or "").split()
+        try:
+            store = InvestigationStore(control.db)
+            key = f"bot:{bot_id}:update:{event_update.update_id}"
+            if len(parts) == 3 and parts[1].lower() == "deeper":
+                job_id, created = store.request_deeper(positive(parts[2]), key)
+            elif len(parts) == 2:
+                job_id, created = store.request_editorial(positive(parts[1]), key)
+            else:
+                raise ValueError
+            body = f"Investigation #{job_id} {'queued' if created else 'already requested'}."
+        except ValueError:
+            body = "Use /investigate EDITORIAL_ID or /investigate deeper JOB_ID."
+        except ScoutError as error:
+            body = clean_text(error, 300)
+        await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
+
+    @dp.message(Command("investigation_feedback"))
+    async def investigation_feedback_command(message: Message):
+        if not message.from_user or not allowed_message(message, message.from_user.id):
+            return
+        control.register_user(message.from_user.id)
+        parts = (message.text or "").split(maxsplit=3)
+        try:
+            if len(parts) < 3 or parts[2] not in ("approve", "reject", "hands_on"):
+                raise ValueError
+            InvestigationStore(control.db).decision(positive(parts[1]), message.from_user.id, parts[2], parts[3] if len(parts) == 4 else None)
+            body = "Investigation decision saved."
+        except ValueError:
+            body = "Use /investigation_feedback JOB_ID approve|reject|hands_on [TEXT]."
+        except ScoutError as error:
+            body = clean_text(error, 300)
+        await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
+
     @dp.message(Command("rules_set"))
     async def rules_set_command(message: Message):
         if not message.from_user or not allowed_message(message, message.from_user.id):
@@ -407,7 +551,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
             await query.answer("This menu is restricted.", show_alert=True)
             return
         try:
-            body, buttons = callback_view(control, query.data or "")
+            body, buttons = callback_view(control, query.data or "", user_id=query.from_user.id, request_key=f"callback:{query.id}")
             await message.edit_text(body, reply_markup=buttons, link_preview_options=NO_PREVIEW)
         except TelegramBadRequest:
             await query.answer("This menu is no longer current. Send /menu if needed.")

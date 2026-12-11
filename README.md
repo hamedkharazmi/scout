@@ -88,6 +88,22 @@ Scout strips surrounding whitespace to deduplicate exact text, rejects empty fix
 
 If Codex reports an account limit, jobs stay queued. Once the allowance resets, release the hold with `scout ai resume-limit` or the confirmation in the bot's Usage view. For expired sign-in, renew the CLI's credential cache outside the sandbox and use **Failed jobs → Retry** or `scout ai retry JOB_ID`. [Authentication recovery](docs/editorial-provider.md#authentication-and-limits)
 
+## Investigation and verification
+
+Investigation has its own worker, enable switch, and budgets. It accepts completed synthetic editorial work or a local JSON fixture declared as synthetic. Automatic admission is off by default. Enable it only after setting your editorial score thresholds. [Fixture format and benchmark](docs/investigation.md)
+
+```sh
+uv run --no-project scout research request EDITORIAL_ID
+uv run --no-project scout research enable
+uv run --no-project scout research worker --once
+uv run --no-project scout research list done
+uv run --no-project scout research report INVESTIGATION_ID
+```
+
+Omit `--once` to process jobs continuously. Use `scout research status` for queue and usage counts. The private bot's **Investigations** menu shows pending jobs, reports with claim-level evidence, and failed jobs. It also supports decisions, deeper research, and `/investigation_feedback JOB_ID approve|reject|hands_on [TEXT]`. Decisions are recorded for review. Marking a job for hands-on testing does not start a test.
+
+The public provider retrieves allowlisted HTTPS documents and documented GitHub repository metadata. Approval and source credibility depend on reviewed catalog rules. The current verifier leaves evidence it cannot resolve unverified. Telegram posts stay outside the investigation pipeline. [Research controls and source catalog](docs/investigation.md#reproduce-and-operate)
+
 ## Verify Scout
 
 Run the automated suite with `uv run --no-project python -m unittest discover -s tests -v`. It uses synthetic Telegram objects, simulated Bot API calls, and temporary databases. For a live collector test on your own channel, follow [the test procedure](docs/telegram-collection.md#live-test-procedure).
