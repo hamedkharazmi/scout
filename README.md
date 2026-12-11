@@ -90,7 +90,7 @@ If Codex reports an account limit, jobs stay queued. Once the allowance resets, 
 
 ## Investigation and verification
 
-Investigation has its own worker, enable switch, and budgets. It accepts completed synthetic editorial work or a local JSON fixture declared as synthetic. Automatic admission is off by default. Enable it only after setting your editorial score thresholds. [Fixture format and benchmark](docs/investigation.md)
+Investigation has its own worker, enable switch, and budgets. It accepts eligible completed editorial work or a local JSON fixture declared as synthetic. Automatic admission is off by default. When enabled, candidates that meet both score thresholds advance on an `investigate` recommendation or a `review` recommendation with explicit claims to check. The private bot shows evidence review status separately from editorial scores. [Fixture format and benchmark](docs/investigation.md)
 
 ```sh
 uv run --no-project scout research request EDITORIAL_ID
@@ -108,7 +108,9 @@ Native Codex search is the default general-purpose provider with `scout research
 
 ## Editorial memory
 
-Import your own @The_MissAI posts from local JSON with `scout ai memory import-x FILE --owned`. Scout groups threads and compares a small set of related editorial examples with each new candidate. **AI editorial → Editorial memory** lets you review suggestions after enough feedback accumulates. A profile activates only after approval. [Import format, review controls, and benchmark](docs/editorial-memory.md)
+Import your own @The_MissAI posts from local JSON with `scout ai memory import-x FILE --owned`. Scout groups threads and includes only examples that meet its relevance threshold. The packet may contain prior coverage alone or no memory. **AI editorial → Editorial memory** lets you review suggestions after enough feedback accumulates. A profile activates only after approval. [Import format, retrieval and review controls](docs/editorial-memory.md)
+
+Use the [limited pilot procedure](docs/limited-pilot.md) for permitted, independently authored candidates and a bounded run under the existing Codex subscription.
 
 ## Verify Scout
 

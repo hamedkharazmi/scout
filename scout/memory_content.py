@@ -29,6 +29,36 @@ CATEGORY_TERMS = {
 STOP_WORDS = set("the with from that this for and more into your tools tool available use using can their new "
                  "example examples sample samples synthetic fixture fixtures "
                  "این برای است های که یک با از به را در می ابزار جدید برای".split())
+WEAK_MEMORY_TERMS = set((
+    "about access account accounts adds after again against also and app apps automated based before benefit "
+    "build check claims compare concrete cost costs current data demo described details different discover "
+    "document documentation draft easy editorial evidence feature features find first free future get guide "
+    "how include input item key known latest least link local make material may method model models more "
+    "new now offer online only open options output paid plan possible practical project public reader readers "
+    "real research requires results review run says score search service setup show small some source sources "
+    "specific step steps still support supports test testing text then thing time try useful used value verify "
+    "where will work workflow works would website without رایگان استفاده اکانت ثبت نام دسترسی جدید حالا "
+    "مدل مصنوعی هوش ساخت خبر قابلیت ابزار هزینه سایت تست آموزش بررسی معرفی امروز استفاده نسخه بیشتر"
+).split())
+
+# These aliases corroborate a shared task or constraint across the two editorial languages.
+MEMORY_TASKS = {
+    "video_generation": ("video generation", "video generator", "generate video", "ai video", "ساخت ویدیو",
+                         "ساخت ویدیوی", "ویدیوهای هوش", "تولید ویدیو", "ویدیوی هوش", "ویدیوی AI"),
+    "image_generation": ("image generation", "image editing", "visual workflow", "rendering", "ساخت تصویر", "ویرایش عکس", "ساخت عکس"),
+    "model_chat": ("chat models", "model chat", "chat privately", "chat locally", "چت", "گفتگو با مدل"),
+    "model_access": ("model access", "model api", "inference api", "دسترسی مدل", "مدل‌های هوش"),
+    "audio_cleanup": ("audio cleanup", "noise removal", "remove noise", "denoise audio", "حذف نویز", "حذف نویز صدا"),
+    "document_ocr": ("ocr", "optical character recognition", "تبدیل تصویر به متن", "تشخیص متن"),
+    "tutorial": CATEGORY_TERMS["tutorial"],
+}
+MEMORY_DETAILS = {
+    "reference_image": ("reference image", "reference frame", "تصویر مرجع", "عکس مرجع"),
+    "character_identity": ("character continuity", "character consistency", "character identity", "recurring character", "حفظ کاراکتر", "حفظ کاراکترها", "ثبات شخصیت"),
+    "local_execution": ("offline", "self hosted", "on your own computer", "personal computer", "لوکال", "آفلاین", "کامپیوتر خودت"),
+    "watermark": ("no watermark", "without a watermark", "بدون واترمارک"),
+    "recurring_quota": ("daily credits", "daily quota", "periodic credits", "رایگان روزانه", "سهمیه روزانه", "شارژ روزانه"),
+}
 NUMBER = re.compile(r"[1-9][0-9]{0,29}")
 ORG_REPO = re.compile(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?")
 TRANSLATE = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ة": "ه", "ۀ": "ه", "ـ": "",
@@ -43,6 +73,29 @@ def normalize_text(value):
 
 def keywords(text):
     return list(dict.fromkeys(word for word in normalize_text(text).split() if 2 < len(word) <= 40 and word not in STOP_WORDS))
+
+
+def memory_terms(terms):
+    return {term for term in terms if term not in WEAK_MEMORY_TERMS and not term.isdecimal()}
+
+
+def memory_topics(normalized, aliases):
+    return {topic for topic, phrases in aliases.items() if any(
+        f" {normalize_text(phrase)} " in normalized for phrase in phrases
+    )}
+
+
+def specific_resources(links):
+    resources = set()
+    for link in links:
+        parts = urlsplit(link)
+        path = parts.path.casefold().strip("/")
+        if path in {"", "about", "docs", "documentation", "home", "pricing", "products"}:
+            continue
+        if parts.hostname in {"github.com", "x.com", "twitter.com"} and "/" not in path:
+            continue
+        resources.add(link)
+    return resources
 
 
 def remove_links(value):

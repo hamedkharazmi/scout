@@ -39,7 +39,7 @@ Each post retains its original text and canonical URL, thread relations, metadat
 
 ## Retrieval and novelty
 
-The worker uses SQLite FTS5 and indexed normalized URL, entity, category and text matches. Persian normalization handles Arabic forms of kâf and yeh, digits, diacritics, and joiners. English and Persian category names map to the same vocabulary. Shared canonical entities help across languages. Category matches are broad and may require closer review. When SQLite lacks FTS5, indexed matching by category, URL and entity continues to work. [SQLite FTS5](https://www.sqlite.org/fts5.html)
+The worker uses SQLite FTS5 and indexed normalized URL, entity and exact content matches. Persian normalization handles Arabic forms of kâf and yeh, digits, diacritics, and joiners. English and Persian category names map to the same vocabulary. Shared canonical entities help across languages. Category matches are broad and may require closer review. When SQLite lacks FTS5, indexed URL, entity and exact content matching continues to work. [SQLite FTS5](https://www.sqlite.org/fts5.html)
 
 A candidate can receive a mixture of related approved or published examples and contrasting feedback. The current default permits four examples per candidate, with a conservative UTF-8 prompt budget of 560 bytes per candidate and 2,200 bytes per batch. UTF-8 bytes are a token-budget proxy. The vendor reports actual tokens after the call. Worker batching and usage gates still apply. Memory is queried locally and put inside the existing per-item prompt data. There is no extra model call.
 
@@ -47,7 +47,9 @@ A candidate can receive a mixture of related approved or published examples and 
 uv run --no-project scout ai memory configure --example-limit 4 --item-budget 560 --batch-budget 2200
 ```
 
-Use zero for any of the three limits to run without memory. Scout sends only selected excerpts and labels. It strips URLs out of excerpts, excludes the candidate's own prior review from matching, and keeps engagement and written notes local. Matching can flag exact normalized text, the same source, a previously covered entity, similar text, a possible new feature, a new technique or an update. Shared tools or URLs do not automatically discard a candidate. Multilingual matching uses normalization and shared categories, so it does not translate unfamiliar names or establish semantic equivalence.
+Use zero for any of the three limits to run without memory. Scout requires a minimum relevance score before including an excerpt. Exact normalized content, a shared specific resource, or corroborating matches on a named tool, a distinctive phrase, or a task and its constraints carry the score. Broad categories and FTS rank order eligible examples. Generic terms and landing pages carry little weight. Excerpts start near the matched subject when possible. Each positive or negative example must qualify individually, so a packet can be empty.
+
+The prior-coverage field describes the match, such as the same resource or a previously covered tool. When only the tool identity is established, Scout can send coverage without a historical excerpt. Evaluate novelty from the substance of the candidate's proposed change. Bilingual task and constraint aliases complement the existing Persian normalization and English/Persian categories. Names outside those aliases still match by identity, URL, or distinctive words. Scout strips URLs from excerpts, excludes the candidate's own prior review, and keeps engagement and written notes local.
 
 ## Review and learn
 
@@ -81,4 +83,6 @@ uv run --no-project python scripts/benchmark_editorial_memory.py --provider code
 | 10 | Off | 1 | 10,677 / 1,238 | 0.23 ms | 34.76 s | 10/10 |
 | 10 | On | 1 | 11,044 / 1,318 | 13.88 ms | 51.80 s | 10/10 |
 
-Memory added 553 and 367 reported input tokens. Both memory runs supplied two examples per candidate. In the 5-item memory run, 8,832 reported input tokens were cached. The other runs reported zero cached input tokens. Provider latency varied across single runs, so the table records observed wall times. Editorial quality with the owner's archive remains unmeasured. Scout has no real owner archive or approved learned profile until the operator supplies data and authorizes changes.
+Memory added 553 and 367 reported input tokens under the earlier ranking. Both memory runs supplied two examples per candidate. In the 5-item memory run, 8,832 reported input tokens were cached. The other runs reported zero cached input tokens. Provider latency varied across single runs.
+
+The Phase 5.2 offline regression used the private 30-candidate calibration snapshot at its original batch size of 10. It retained all five previously audited direct examples, omitted all 19 unrelated examples and six adjacent examples, and returned five excerpts plus one coverage-only packet. Packed context fell from 4,735 to 919 UTF-8 bytes across the set. This replay compares retrieval only. It makes no new editorial accuracy or provider-token claim. To repeat it with the saved private snapshot, run `uv run --no-project python scripts/check_editorial_retrieval.py data/editorial-quality`.

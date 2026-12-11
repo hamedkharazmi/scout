@@ -124,6 +124,15 @@ class ResearchJob:
     candidate: Candidate
 
 
+def automatic_candidate(name, text, evaluation, settings) -> Candidate | None:
+    action = evaluation.get("next_action")
+    if (action not in ("review", "investigate") or evaluation.get("relevance_score", 0) < settings["relevance"]
+            or evaluation.get("usefulness_score", 0) < settings["usefulness"]):
+        return None
+    candidate = editorial_candidate(name, text, evaluation, infer_claims=action == "investigate")
+    return candidate if action == "investigate" or candidate.claims else None
+
+
 class InvestigationStore:
     def __init__(self, db):
         self.db = db
@@ -183,6 +192,19 @@ class InvestigationStore:
         """, (job_id,)).fetchone()
         return dict(row) if row else None
 
+    def editorial_job(self, editorial_id: int):
+        return self.db.execute("""
+            SELECT id, state FROM investigation_jobs
+            WHERE editorial_id = ? OR id = (SELECT job_id FROM investigation_requests WHERE key = ?)
+            ORDER BY id DESC LIMIT 1
+        """, (editorial_id, f"editorial-result:{editorial_id}")).fetchone()
+
+    def _link_editorial(self, editorial_id, job_id):
+        self.db.execute("""
+            INSERT INTO investigation_requests VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET job_id = max(excluded.job_id, investigation_requests.job_id)
+        """, (f"editorial-result:{editorial_id}", job_id))
+
     def report(self, job_id: int) -> dict | None:
         row = self.db.execute("""SELECT r.report, er.evaluation AS editorial FROM investigation_reports r
             JOIN investigation_jobs j ON j.id = r.job_id LEFT JOIN editorial_results er ON er.job_id = j.editorial_id
@@ -209,7 +231,9 @@ class InvestigationStore:
             if row is None:
                 raise ScoutError("Choose a completed editorial ID from an independently authored fixture.")
             candidate = editorial_candidate(row["name"], row["text"], json.loads(row["evaluation"]))
-            return self._enqueue(candidate, editorial_id, request_key, deeper)
+            result = self._enqueue(candidate, editorial_id, request_key, deeper)
+            self._link_editorial(editorial_id, result[0])
+            return result
 
     def request_fixture(self, candidate: Candidate, request_key: str | None = None, deeper=False):
         with transaction(self.db):
@@ -310,13 +334,10 @@ class InvestigationStore:
             """).fetchall()
             for row in rows:
                 value = json.loads(row["evaluation"])
-                if (
-                    value.get("next_action") == "investigate"
-                    and value.get("relevance_score", 0) >= settings["relevance"]
-                    and value.get("usefulness_score", 0) >= settings["usefulness"]
-                ):
-                    item = editorial_candidate(row["name"], row["text"], value)
-                    self._enqueue(item, row["job_id"], None, False)
+                item = automatic_candidate(row["name"], row["text"], value, settings)
+                if item is not None:
+                    job_id, _ = self._enqueue(item, row["job_id"], None, False)
+                    self._link_editorial(row["job_id"], job_id)
                 self.db.execute("INSERT INTO investigation_editorial_seen VALUES (?)", (row["job_id"],))
 
     def take(self, provider: str) -> ResearchJob | None:

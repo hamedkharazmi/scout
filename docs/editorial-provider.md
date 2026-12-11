@@ -38,7 +38,7 @@ If Scout reports an authentication failure, stop the worker, run `codex login` o
 
 ## Content eligibility
 
-Telegram's API and content terms restrict use of platform data for AI development and deployment. The content terms describe possible exceptions with specific, informed, ongoing consent from all relevant users in the particular context. Scout's AI queue currently accepts only explicitly declared independent synthetic files. It does not query Telegram posts or download links and offers no source exemption switch. Bot rule edits select predefined criteria, so raw Telegram command text is not forwarded to the provider. Consider a separate, documented eligibility pathway before admitting Telegram-derived data. [Telegram API terms](https://core.telegram.org/api/terms), [Telegram content terms](https://telegram.org/tos/content-licensing)
+Telegram's API and content terms restrict use of platform data for AI development and deployment. The content terms describe possible exceptions with specific, informed, ongoing consent from all relevant users in the particular context. Scout accepts independently authored candidate drafts staged locally and explicitly declared synthetic fixtures. The editorial worker receives those files' data through its queue. Collected Telegram posts and raw bot messages stay outside that pathway. Bot rule edits use predefined criteria. [Telegram API terms](https://core.telegram.org/api/terms) · [Telegram content terms](https://telegram.org/tos/content-licensing)
 
 ## Reproduce the tests
 

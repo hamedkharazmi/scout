@@ -24,7 +24,7 @@ Authorized Telegram users can manage joined channels, pause and resume collectio
 
 ## AI editorial filtering
 
-Evaluate independently authored synthetic fixtures against versioned editorial rules, using Codex CLI or a deterministic mock. Preserve the scores, summary, reasoning, unverified claims, suggested next action, and attempt history. Authorized users can view and manage this workflow through the Telegram bot. Real Telegram posts remain outside the AI input pathway until the intended use has a documented basis.
+Evaluate independently authored candidates and synthetic fixtures against versioned editorial rules, using Codex CLI or a deterministic mock. For a limited pilot, stage local descriptions and separately permitted public evidence links. Preserve the scores, summary, reasoning, unverified claims, suggested next action, and attempt history. Authorized users can view and manage this workflow through the Telegram bot. Telegram posts remain outside the AI input pathway until the intended use has a documented basis.
 
 ## Open product decisions
 
@@ -34,7 +34,7 @@ Evaluate independently authored synthetic fixtures against versioned editorial r
 
 ## Investigation and verification
 
-Independently authored synthetic candidates can enter a separate investigation queue using editorial scores or an explicit operator request. Reports retain individual claims, attributable public evidence, limitations, and suggested next actions. Operator decisions and feedback are saved for review. Automated hands-on execution, publication, and Telegram-sourced AI analysis remain outside scope.
+Eligible independently authored candidates can enter a separate investigation queue via editorial score thresholds and material claims, or an explicit operator request. Reports retain individual claims, attributable public evidence, limitations, and suggested next actions. Operator decisions and feedback are saved for review. Automated hands-on execution, publication, and Telegram-sourced AI analysis remain outside scope.
 
 ## Editorial memory and learning
 

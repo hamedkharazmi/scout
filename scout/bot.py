@@ -18,7 +18,7 @@ from aiogram.utils.token import TokenValidationError
 from .control import HEARTBEAT_STALE_AFTER
 from .editorial_memory import FEEDBACK_LABELS
 from .editorial_store import EditorialStore
-from .investigation_store import InvestigationStore
+from .investigation_store import InvestigationStore, automatic_candidate
 from .research import public_url
 from .local import ScoutError
 
@@ -354,22 +354,33 @@ CANDIDATE_HELP = ("Author your own description and permitted URLs outside Telegr
 def candidate_page(control, job_id):
     item = EditorialStore(control.db).candidate_review(job_id)
     evaluation = item["evaluation"]
+    research = InvestigationStore(control.db)
     lines = [f"Candidate #{job_id} · {clean_text(item['name'], 100)}", f"{item['state'].title()} · Rules v{item['rule_version']}"]
     if evaluation:
         lines.extend([clean_text(evaluation.get("summary"), 350),
-                      f"Relevance {evaluation['relevance_score']} · Usefulness {evaluation['usefulness_score']} · {evaluation['next_action']}",
+                      f"Editorial scores · Relevance {evaluation['relevance_score']} · Usefulness {evaluation['usefulness_score']}",
                       *("• " + clean_text(reason, 160) for reason in evaluation.get("reasons", [])[:3])])
+        if evaluation["next_action"] == "discard":
+            lines.append("Editorial triage · Pass on this candidate.")
     elif item["error"]:
         lines.append(clean_text(item["error"], 100))
     if item["decision"]:
         lines.append(f"Latest decision · {item['decision']}")
-    investigation = control.db.execute("SELECT id, state FROM investigation_jobs WHERE editorial_id = ? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+    investigation = research.editorial_job(job_id)
     buttons = []
     if investigation:
-        view = "report" if investigation["state"] == "done" else "progress"
+        state = investigation["state"]
+        lines.append(f"Evidence review · {state}")
+        view = "report" if state == "done" else "progress"
         buttons.append([("Investigation", f"investigation:{view}:{investigation['id']}")])
-    elif item["state"] == "done":
-        lines.append(f"Use /investigate {job_id} to request a review of the evidence.")
+    elif evaluation and evaluation["next_action"] != "discard":
+        settings = research.settings()
+        seen = control.db.execute("SELECT 1 FROM investigation_editorial_seen WHERE editorial_id = ?", (job_id,)).fetchone()
+        if (settings["enabled"] and settings["auto"] and not seen
+                and automatic_candidate(item["name"], item["text"], evaluation, settings)):
+            lines.append("Evidence review · Awaiting automatic admission.")
+        else:
+            lines.append(f"Evidence review · Use /investigate {job_id} if a source check is needed.")
     lines.append(f"Add a note with /candidate_feedback {job_id} DECISION [TEXT].")
     return "\n".join(lines), keyboard([*buttons, *feedback_buttons("candidate", job_id), [("AI editorial", "ai"), ("Menu", "home")]])
 
@@ -458,7 +469,7 @@ def editorial_page(control, action="ai"):
             lines[index] += (
                 f"\nRelevance {evaluation.get('relevance_score')} · Usefulness {evaluation.get('usefulness_score')}"
                 f" · Novelty {evaluation.get('novelty_score')}\n"
-                f"Category {clean_text(evaluation.get('category'), 30)} · Next {clean_text(evaluation.get('next_action'), 30)}"
+                f"Category {clean_text(evaluation.get('category'), 30)} · Editorial triage {clean_text(evaluation.get('next_action'), 30)}"
             )
             for key in ("summary", "reasons", "claims"):
                 value = evaluation.get(key)

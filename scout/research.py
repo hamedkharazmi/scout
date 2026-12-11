@@ -192,7 +192,7 @@ CATALOG = {
 }
 
 
-def editorial_candidate(name: str, text: str, evaluation: dict) -> Candidate:
+def editorial_candidate(name: str, text: str, evaluation: dict, *, infer_claims=True) -> Candidate:
     """Turn editorial claim suggestions into individual unverified checks."""
     if text.lstrip().startswith("{"):
         try:
@@ -217,7 +217,7 @@ def editorial_candidate(name: str, text: str, evaluation: dict) -> Candidate:
         value.replace("\x00", "").strip()[:480] for value in evaluation.get("claims", [])
         if isinstance(value, str)
     ]
-    if not any(values):
+    if infer_claims and not any(values):
         values = [
             sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+|\n", text)
             if 18 <= len(sentence.strip()) <= 350 and re.search(

@@ -4,11 +4,13 @@ import json
 import sqlite3
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 
 from .control import transaction
 from .local import ScoutError
 from .memory_content import (
-    ACCOUNT, LINK, candidate_features, feature_data, keywords, read_import, remove_links, text_digest, valid_string,
+    ACCOUNT, LINK, MEMORY_DETAILS, MEMORY_TASKS, candidate_features, feature_data, keywords, memory_terms,
+    memory_topics, normalize_text, read_import, remove_links, specific_resources, text_digest, valid_string,
 )
 
 FEEDBACK_LABELS = {
@@ -21,6 +23,16 @@ FEEDBACK_LABELS = {
     "hands_on": "Hands on",
 }
 NEGATIVE = frozenset({"reject", "not_interesting", "already_known", "misleading"})
+MIN_MEMORY_RELEVANCE = 24
+
+
+@dataclass(frozen=True)
+class MemoryMatch:
+    row: sqlite3.Row
+    relevance: float
+    rank: float
+    coverage: str | None
+    anchors: tuple[set[str], ...]
 
 MEMORY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS memory_settings (
@@ -352,103 +364,131 @@ class EditorialMemory:
     def retrieve(self, text, *, name="", exclude=None, limit, budget):
         if limit < 1 or budget < 1:
             return None
-        _, context = candidate_features(text, name)
-        seen = self._shortlist(context)
+        content, context = candidate_features(text, name)
+        query = " " + normalize_text(name + " " + remove_links(content)) + " "
+        tasks = memory_topics(query, MEMORY_TASKS)
+        details = memory_topics(query, MEMORY_DETAILS)
+        aliases = tuple(phrase for catalog, topics in ((MEMORY_TASKS, tasks), (MEMORY_DETAILS, details))
+                        for topic, phrases in catalog.items() if topic in topics for phrase in phrases)
+        seen = self._shortlist(context, aliases)
         if not seen:
             return None
-        qterms = set(context["terms"])
+        subject_terms = memory_terms(context["terms"])
+        scoped_resources = specific_resources(context["links"])
         ranked = []
         for row in self.db.execute("SELECT * FROM memory_examples WHERE id IN (%s)" % ",".join("?" for _ in seen), tuple(seen)):
             if row["origin"] == "review" and row["ref"] == exclude:
                 continue
             features = json.loads(row["features"])
-            shared = {key: set(context[key]) & set(features[key]) for key in ("categories", "entities", "links")}
-            shared["entities"].update(entity for entity in features["entities"] if entity in qterms)
+            sample = " " + normalize_text(row["title"] + " " + remove_links(row["body"])) + " "
+            shared_entities = {entity for entity in set(context["entities"]) | set(features["entities"])
+                               if memory_terms(keywords(entity))
+                               and (entity in context["entities"] or f" {entity} " in query)
+                               and (entity in features["entities"] or f" {entity} " in sample)}
+            resources = scoped_resources.intersection(features["links"])
             exact = bool(context["digest"] and context["digest"] in [features["digest"], *features.get("digests", [])])
-            terms = set(features["terms"])
-            similarity = len(qterms & terms) / max(1, len(qterms | terms))
-            score = (60 * exact + 26 * len(shared["links"]) + 18 * len(shared["entities"])
-                     + 4 * len(shared["categories"]) + 20 * similarity + seen[row["id"]])
-            ranked.append((score, row, shared, exact, similarity))
-        ranked.sort(key=lambda entry: (-entry[0], -entry[1]["id"]))
-        return self._pack(ranked, qterms, limit, budget)
+            sample_terms = memory_terms(features["terms"])
+            shared_terms = subject_terms & sample_terms
+            similarity = len(shared_terms) / max(1, len(subject_terms | sample_terms))
+            shared_tasks = tasks & memory_topics(sample, MEMORY_TASKS)
+            shared_details = details & memory_topics(sample, MEMORY_DETAILS)
+            # Broad categories and the FTS rank only break ties between eligible examples.
+            lexical = 5 * min(len(shared_terms), 4) + 24 * similarity if len(shared_terms) >= 2 else 0
+            task = 8 if shared_tasks and (shared_entities or shared_tasks - {"tutorial"}) else 0
+            relevance = 60 * exact + 32 * bool(resources) + 18 * bool(shared_entities) + lexical + task
+            if task:
+                relevance += 10 * min(len(shared_details - {"local_execution"}), 2)
+            shared_categories = set(context["categories"]) & set(features["categories"])
+            rank = relevance + bool(shared_categories) * 2 + seen[row["id"]]
+            coverage = ("exact_text" if exact else "same_source_url" if resources
+                        else "previously_covered_entity" if shared_entities
+                        else "similar_text" if similarity >= 0.45 and lexical >= MIN_MEMORY_RELEVANCE else None)
+            concepts = " ".join(phrase for catalog, topics in ((MEMORY_TASKS, shared_tasks), (MEMORY_DETAILS, shared_details))
+                                for topic, phrases in catalog.items() if topic in topics for phrase in phrases)
+            anchors = (set(keywords(" ".join(shared_entities))), shared_terms, memory_terms(keywords(concepts)))
+            ranked.append(MemoryMatch(row, relevance, rank, coverage, anchors))
+        ranked.sort(key=lambda entry: (-entry.rank, -entry.row["id"]))
+        return self._pack(ranked, limit, budget)
 
-    def _shortlist(self, context):
+    def _shortlist(self, context, aliases):
         weights = {}
         for kind, values in (("digest", [context["digest"]]), ("url", context["links"]),
-                             ("entity", [*context["entities"], *context["terms"]]), ("category", context["categories"])):
+                             ("entity", [*context["entities"], *context["terms"]])):
             for value in list(filter(None, values))[:12]:
                 for row in self.db.execute("""SELECT example_id FROM memory_keys WHERE kind=? AND value=?
                     ORDER BY example_id DESC LIMIT 16""", (kind, value)):
                     weights.setdefault(row[0], 0)
-        if context["terms"] and self.fts_available():
-            query = " OR ".join(f'"{word}"' for word in context["terms"][:24])
+        distinctive = memory_terms(context["terms"])
+        terms = list(dict.fromkeys([*(term for term in context["terms"] if term in distinctive),
+                                    *keywords(" ".join(aliases))]))
+        if terms and self.fts_available():
+            query = " OR ".join(f'"{word}"' for word in terms[:48])
             for i, row in enumerate(self.db.execute(
                 "SELECT rowid FROM memory_fts WHERE terms MATCH ? ORDER BY rank LIMIT 48", (query,)
             )):
                 weights[row[0]] = 4 * (1 - i / 48)
         return weights
 
-    def _pack(self, ranked, qterms, limit, budget):
+    def _pack(self, ranked, limit, budget):
         result = {}
-        for _, row, shared, exact, similarity in ranked:
-            if row["origin"] != "published" or not (exact or shared["links"] or shared["entities"] or similarity >= 0.45):
+        for match in ranked:
+            if match.row["origin"] != "published" or not match.coverage:
                 continue
-            signal = novelty_signal(qterms, shared, exact, similarity)
-            proposed = {"prior_coverage": {"match": signal, "example_id": row["id"]}}
+            proposed = {"prior_coverage": {"match": match.coverage, "example_id": match.row["id"]}}
             if context_cost(proposed) <= budget:
                 result.update(proposed)
             break
-        options = [item[1] for item in ranked]
+        options = [match for match in ranked if match.relevance >= MIN_MEMORY_RELEVANCE]
         # Reserve the strongest candidate of each polarity before filling by relevance.
-        positive = next((row for row in options if row["label"] in ("published", "approve")), None)
-        negative = next((row for row in options if row["label"] in NEGATIVE), None)
+        positive = next((match for match in options if match.row["label"] in ("published", "approve")), None)
+        negative = next((match for match in options if match.row["label"] in NEGATIVE), None)
         used = set()
         if positive is not None and negative is not None and limit >= 2:
             for base in (result, {}) if result else (result,):
                 pair = self._fit_examples(base, (positive, negative), budget)
                 if pair is not None:
                     result = pair
-                    used.update((positive["id"], negative["id"]))
+                    used.update((positive.row["id"], negative.row["id"]))
                     break
-        for row in (positive, negative, *options):
-            if not row or row["id"] in used or len(used) >= limit:
+        for match in (positive, negative, *options):
+            if not match or match.row["id"] in used or len(used) >= limit:
                 continue
-            proposed = self._fit_examples(result, (row,), budget)
+            proposed = self._fit_examples(result, (match,), budget)
             if proposed is None:
                 continue
             result = proposed
-            used.add(row["id"])
+            used.add(match.row["id"])
         return result or None
 
-    def _fit_examples(self, context, rows, budget):
+    def _fit_examples(self, context, matches, budget):
         previous = context.get("examples", [])
         for width in (130, 90, 55, 30, 15):
-            proposed = {**context, "examples": [*previous, *(self._excerpt(row, width) for row in rows)]}
+            excerpts = [self._excerpt(match, width) for match in matches]
+            proposed = {**context, "examples": [*previous, *excerpts]}
             if context_cost(proposed) <= budget:
                 return proposed
         return None
 
     @staticmethod
-    def _excerpt(row, width):
-        example = {"id": row["id"], "kind": row["label"],
-                   "excerpt": " ".join(remove_links(row["body"]).split())[:width]}
+    def _excerpt(match, width):
+        row = match.row
+        clean = " ".join(remove_links(row["body"]).split())
+        # Prefer the matched words over a generic lead-in, keeping the spelling from the post.
+        start = 0
+        position = 0
+        best = len(match.anchors)
+        for word in clean.split():
+            normalized = set(keywords(word))
+            for priority, anchors in enumerate(match.anchors[:best]):
+                if anchors & normalized:
+                    best, start = priority, position
+                    break
+            if best == 0:
+                break
+            position += len(word) + 1
+        end = min(len(clean), start + width)
+        cut = clean.rfind(" ", start, end + 1) if end < len(clean) else end
+        example = {"id": row["id"], "kind": row["label"], "excerpt": clean[start:cut if cut > start else end]}
         if width >= 90:
             example["categories"] = json.loads(row["features"])["categories"][:3]
         return example
-
-
-def novelty_signal(terms, shared, exact, similarity):
-    if exact:
-        return "exact_text"
-    if terms & {"updated", "deadline", "expires", "today", "release", "منقضی", "تمدید", "امروز", "بروزرسانی"}:
-        return "possible_update"
-    if terms & {"feature", "features", "supports", "قابلیت", "ویژگی"}:
-        return "possible_new_feature"
-    if terms & {"workflow", "technique", "method", "rerank", "روش", "گردش", "تکنیک"}:
-        return "possible_new_technique"
-    if shared["links"]:
-        return "same_source_url"
-    if shared["entities"]:
-        return "previously_covered_entity"
-    return "similar_text"

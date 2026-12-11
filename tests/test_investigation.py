@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from scout.bot import candidate_page
 from scout.investigation_worker import MockResearchProvider, PublicResearchProvider, run_investigations
 from scout.local import ScoutError
 from scout.providers import Evaluation, ProviderResult
@@ -213,6 +214,46 @@ class InvestigationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({row["editorial_id"] for row in ctl.list_jobs("pending", 10)}, {one.id, two.id})
             await run_investigations(ctl, MockResearchProvider(), once=True)
             self.assertEqual(ctl.status()["done"], 2)
+
+    async def test_promising_review_claims_enter_research_and_reuse_existing_investigation(self):
+        with open_store(self.db_path) as store:
+            editorial, research = store.editorial, store.investigation
+            editorial.set_enabled(True)
+            research.settings_update(enabled=1)
+            value = Evaluation(94, 85, 60, "tool", "The local tool merits a closer look.", ["Useful"], [], "review")
+            source = {"url": OFFICIAL, "kind": "official"}
+            ids = []
+            for summary, evaluation, payload_claims in (
+                ("Read the manual before planning a test.", value, [{"text": "The tool supports offline use.", "check": "features"}]),
+                ("Check the documentation before running a sample.", replace(value, claims=["The tool supports offline use."]), []),
+                ("Try a hands-on workflow and record what happens.", value, []),
+                ("The tool works offline on all hardware.", replace(value, relevance_score=20, claims=["Works everywhere."]), []),
+                ("An announcement worth passing on.", replace(value, claims=["A claim to check."], next_action="discard"), []),
+            ):
+                draft = editorial.stage_candidate({
+                    "name": "Synthetic local tool", "summary": summary, "sources": [source], "claims": payload_claims,
+                })
+                job_id, _ = editorial.submit_candidate(draft, 42)
+                work = editorial.claim("mock")
+                self.assertEqual(work.id, job_id)
+                editorial.complete(work, ProviderResult(evaluation), 1)
+                ids.append(job_id)
+            research.enqueue_qualified()
+            self.assertEqual(research.status()["queued"], 0)
+            research.settings_update(auto=1)
+            self.assertIn("Awaiting automatic admission", candidate_page(store.control, ids[0])[0])
+            research.enqueue_qualified()
+            research.enqueue_qualified()
+            pending = research.list_jobs("pending", 10)
+            self.assertEqual(len(pending), 1)
+            for job_id in ids[:2]:
+                self.assertEqual(research.editorial_job(job_id)["id"], pending[0]["id"])
+                self.assertIn("Evidence review · queued", candidate_page(store.control, job_id)[0])
+            self.assertTrue(all(research.editorial_job(job_id) is None for job_id in ids[2:]))
+            await run_investigations(research, MockResearchProvider(documents()), once=True)
+            report_id = pending[0]["id"]
+            self.assertIn("Evidence review · done", candidate_page(store.control, ids[1])[0])
+            self.assertFalse(research.report(report_id)["hands_on"])
 
     def test_cli_does_not_require_telegram_credentials(self):
         env = {**os.environ, "SCOUT_DATA_DIR": str(self.db_path.parent)}
