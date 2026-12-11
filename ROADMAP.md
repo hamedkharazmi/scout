@@ -8,6 +8,7 @@
 | 3. AI provider and editorial filtering | Codex CLI and mock providers, versioned rules, fixture-only processing, and bot controls | Synthetic Codex execution and offline reliability verified. Target VPS operation remains unverified. |
 | 3.1. AI efficiency and reliability | Batching, preprocessing, usage controls and Codex isolation | Benchmarked sizes 1–20, verified selective retry and restart, and exercised real private Bot API responses and edits with synthetic callbacks. |
 | 4. Investigation and verification | Independent queue, public research, claim evidence, budgets, and operator review | Verified against synthetic fixtures and public Python and GitHub sources. Codex web search remains unavailable in the isolated probe. |
+| 4.1. Intelligent research | URL-first planning and evidence analysis, scoped discovery, iterative budgets, and reviewed source follow-ups | Validated with independently authored claims, public repositories, controlled injection fixtures, and the private review interface. General-purpose search remains a separate deployment decision. |
 | 5. More sources and editorial features | X, YouTube, other eligible collectors, source discovery, and drafting | Each addition has a documented access method, terms, budget, and recovery behavior. |
 
-The [collector and bot results](docs/telegram-collection.md#live-test-results), [editorial tests](docs/editorial-provider.md), and [investigation benchmarks](docs/investigation.md) record the verified scenarios.
+The [collector and bot results](docs/telegram-collection.md#live-test-results), [editorial tests](docs/editorial-provider.md), [investigation benchmarks](docs/investigation.md), and [intelligent research tests](docs/intelligent-research.md) record the verified scenarios.

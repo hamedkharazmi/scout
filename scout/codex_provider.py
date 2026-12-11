@@ -77,6 +77,9 @@ class CodexProvider:
         except ProviderError:
             raise ProviderError("invalid_output", usage) from None
 
+    async def research(self, contract: dict, instructions: str, payload: dict):
+        return await self._request(contract, instructions + "\n" + json.dumps(payload, ensure_ascii=False))
+
     async def _request(self, contract: dict, prompt: str, limit: int = 32_000):
         with tempfile.TemporaryDirectory(prefix="scout-codex-") as directory:
             root = Path(directory)

@@ -1,5 +1,7 @@
 # Phase 4 investigation and verification
 
+This page records the deterministic verification baseline. [Phase 4.1 intelligent research](intelligent-research.md) adds optional AI analysis, repository search, and exact-URL approval.
+
 ## Verified research capabilities
 
 | Mechanism | Observed in the Scout environment |

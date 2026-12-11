@@ -16,7 +16,11 @@ class FakeInvestigationStore:
     calls = []
 
     def __init__(self, db):
-        pass
+        self.progress = Mock()
+        self.progress.status.return_value = dict(phase="ai_analysis", limits=dict(rounds=2, ai_calls=2, tokens=40000,
+            searches=1, pages=3, seconds=150), ai_calls=1, searches=0, pages=1, input_tokens=10500,
+            output_tokens=300, duration_ms=4500, evidence=1, stop="Synthetic budget reason.",
+            sources=[dict(origin="candidate", url="https://example.org/evidence")])
 
     def status(self):
         return dict(enabled=True, queued=1, running=1, failed=1, done=1, calls=3, requests=4,
@@ -49,6 +53,10 @@ class FakeInvestigationStore:
     def request_deeper(self, job_id, request_key):
         self.calls.append(("deeper", job_id, request_key))
         return 11, True
+
+    def request_evidence(self, job_id, url, kind, request_key, user_id):
+        self.calls.append(("url", job_id, url, kind, request_key, user_id))
+        return 12, True
 
     def decision(self, job_id, user_id, action, feedback=None):
         self.calls.append(("decision", job_id, user_id, action, feedback))
@@ -84,8 +92,30 @@ class InvestigationBotTests(unittest.TestCase):
         self.assertIn(("deeper", 9, "callback:unique"), FakeInvestigationStore.calls)
         self.assertIn(("decision", 9, 123, "hands_on", None), FakeInvestigationStore.calls)
 
+    def test_research_details_show_budgets_sources_evidence_and_report_link(self):
+        with patch("scout.bot.InvestigationStore", FakeInvestigationStore):
+            body, markup = callback_view(self.control, "investigation:progress:9")
+        self.assertIn("Reported tokens 10800/40000 · Evidence 1", body)
+        self.assertIn("https://example.org/evidence", body)
+        self.assertIn("Synthetic budget reason.", body)
+        self.assertEqual(markup.inline_keyboard[0][0].callback_data, "investigation:report:9")
+
 
 class InvestigationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_add_url_checks_private_allowlist_and_uses_update_id(self):
+        dispatcher = make_dispatcher(Mock(), 1000, frozenset({123}))
+        FakeInvestigationStore.calls.clear()
+        transport = AsyncMock(return_value=True)
+        command = "/investigation_url 7 official https://example.org/evidence"
+        async with Bot("1000:synthetic") as bot:
+            with patch.object(Bot, "__call__", transport), patch("scout.bot.InvestigationStore", FakeInvestigationStore):
+                for i, (sender, chat, kind) in enumerate(((456, 456, "private"), (123, -5, "group"), (123, 123, "private")), 1):
+                    message = Message(message_id=i, date=datetime.now(UTC), chat=Chat(id=chat, type=kind), text=command,
+                                      from_user=User(id=sender, is_bot=False, first_name="Synthetic"))
+                    await dispatcher.feed_update(bot, Update(update_id=i, message=message))
+        self.assertEqual(FakeInvestigationStore.calls, [("url", 7, "https://example.org/evidence", "official", "bot:1000:update:3", 123)])
+        self.assertTrue(transport.await_args.args[0].protect_content)
+
     async def test_investigate_commands_require_own_allowlisted_private_chat(self):
         control = Mock()
         dispatcher = make_dispatcher(control, 1000, frozenset({123}))

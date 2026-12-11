@@ -7,8 +7,10 @@ import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .local import ScoutError
+from .intelligent_research import InvestigationRun
 from .public_research import DEFAULT_ALLOWED_HOSTS, PublicFetcher
 from .research import (
     Candidate, Claim, ResearchDocument, ResearchFailure, ResearchProvider, Source, build_report, catalog_sources,
@@ -52,7 +54,24 @@ class PublicResearchProvider:
                 break
         return tuple(extra)
 
-    async def lookup(self, url: str) -> ResearchDocument | None:
+    def allows(self, url: str) -> bool:
+        return urlsplit(url).hostname in self.hosts
+
+    async def lookup(self, url: str, *, approved=False) -> ResearchDocument | None:
+        extra = [urlsplit(public_url(url)).hostname] if approved else []
+        data = await self._public_request(url, sorted(set(self.hosts + extra)))
+        try:
+            if data is not None and data["text"].strip():
+                return ResearchDocument(data["url"], data["title"][:300], data["text"][:160_000], time.time(), data.get("published_at"))
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise ResearchFailure("invalid_evidence") from None
+        return None
+
+    async def search(self, terms: str) -> list[str]:
+        data = await self._public_request(terms, ["api.github.com"], "github_search")
+        return data["results"] if data else []
+
+    async def _public_request(self, value: str, hosts: list[str], operation="document"):
         child = Path(__file__).with_name("public_research_child.py")
         env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
         proc = await asyncio.create_subprocess_exec(
@@ -61,7 +80,7 @@ class PublicResearchProvider:
         )
         try:
             async with asyncio.timeout(12):
-                result, _ = await proc.communicate(json.dumps((url, self.hosts)).encode())
+                result, _ = await proc.communicate(json.dumps((value, hosts, operation)).encode())
         except (TimeoutError, asyncio.CancelledError) as error:
             if proc.returncode is None:
                 try:
@@ -76,10 +95,10 @@ class PublicResearchProvider:
             raise ResearchFailure("network")
         try:
             data = json.loads(result)
+            if not isinstance(data, dict):
+                raise ValueError
             if "error" not in data:
-                if not data["text"].strip():
-                    return None
-                return ResearchDocument(data["url"], data["title"][:300], data["text"][:160_000], time.time(), data.get("published_at"))
+                return data
         except (ValueError, KeyError, TypeError):
             raise ResearchFailure("invalid_evidence") from None
         if data["error"] == "rate_limited":
@@ -144,7 +163,11 @@ async def investigate(store, job, provider: ResearchProvider):
             if not store.reserve_fetch(job):
                 raise ResearchFailure("budget")
             try:
-                document = await provider.lookup(source.url)
+                approved = store.progress.approval(job.id, source.url)
+                if approved and isinstance(provider, PublicResearchProvider):
+                    document = await provider.lookup(source.url, approved=True)
+                else:
+                    document = await provider.lookup(source.url)
             except ResearchFailure as error:
                 if error.code != "network":
                     raise
@@ -173,7 +196,8 @@ async def investigate(store, job, provider: ResearchProvider):
     return build_report(job.candidate, documents, missing, provider)
 
 
-async def run_investigations(store, provider: ResearchProvider, *, timeout=55, once=False):
+async def run_investigations(store, provider: ResearchProvider, *, timeout=55, once=False,
+                             analyst=None, search=None, limits=None):
     store.recover()
     while True:
         store.enqueue_qualified()
@@ -189,8 +213,11 @@ async def run_investigations(store, provider: ResearchProvider, *, timeout=55, o
             return round((time.monotonic() - started) * 1000)
 
         try:
-            async with asyncio.timeout(timeout):
-                value = await investigate(store, job, provider)
+            if analyst is not None:
+                value = await InvestigationRun(store, job, provider, analyst, search, limits).run()
+            else:
+                async with asyncio.timeout(timeout):
+                    value = await investigate(store, job, provider)
         except TimeoutError:
             store.fail(job, provider.name, "timeout", elapsed())
         except asyncio.CancelledError:

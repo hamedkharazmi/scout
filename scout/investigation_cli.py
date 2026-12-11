@@ -4,9 +4,11 @@ import asyncio
 import json
 from pathlib import Path
 
+from .codex_provider import CodexProvider
 from .investigation_worker import PublicResearchProvider, run_investigations
 from .local import ScoutError, exclusive_use
 from .research import read_candidate
+from .research_progress import ResearchLimits
 from .store import open_store
 
 
@@ -29,10 +31,20 @@ def add_parser(commands, positive_int):
     fixture = actions.add_parser("add-fixture", help="request investigation of a local synthetic JSON file")
     fixture.add_argument("file", type=Path)
     fixture.add_argument("--synthetic", action="store_true", required=True)
+    evidence = actions.add_parser("add-url", help="approve an exact public document for a follow-up investigation")
+    evidence.add_argument("id", type=positive_int)
+    evidence.add_argument("url")
+    evidence.add_argument("--kind", choices=("public", "official", "independent"), default="public")
+    evidence.add_argument("--permitted", action="store_true", required=True,
+                          help="confirm the destination permits retrieval and evidence analysis")
     worker = actions.add_parser("worker", help="run bounded public research")
     worker.add_argument("--allow-host", action="append", default=[], help="add a permitted public HTTPS host")
     worker.add_argument("--catalog", type=Path, help="operator-reviewed public sources and claim match rules")
     worker.add_argument("--timeout", type=positive_int, default=55)
+    worker.add_argument("--analysis", choices=("off", "codex"), default="off")
+    worker.add_argument("--search", choices=("off", "github"), default="off")
+    for name, default in vars(ResearchLimits()).items():
+        worker.add_argument(f"--max-{name.replace('_', '-')}", type=int, default=default)
     worker.add_argument("--once", action="store_true")
 
 
@@ -51,9 +63,14 @@ def run_command(args, data_dir, db_path, run_with_signals):
             provider = PublicResearchProvider(args.allow_host, reviewed)
         except ValueError:
             raise ScoutError("Use valid public DNS hostnames for the research allowlist.") from None
-        with exclusive_use(data_dir / "scout.research.lock"), open_store(db_path) as store:
+        limits = ResearchLimits(**{name: getattr(args, f"max_{name}") for name in vars(ResearchLimits())})
+        if args.search != "off" and args.analysis == "off":
+            raise ScoutError("Select an analysis provider to use planned repository search.")
+        with exclusive_use(data_dir / "scout.research.lock") as lock, open_store(db_path) as store:
+            analyst = CodexProvider(args.timeout, worker_lock=lock, data_dir=data_dir) if args.analysis == "codex" else None
             asyncio.run(run_with_signals(run_investigations(
-                store.investigation, provider, timeout=args.timeout, once=args.once
+                store.investigation, provider, timeout=args.timeout, once=args.once,
+                analyst=analyst, search=provider if args.search == "github" else None, limits=limits,
             )))
         return
     with open_store(db_path) as store:
@@ -68,11 +85,13 @@ def run_command(args, data_dir, db_path, run_with_signals):
                 values["auto"] = values["auto"] == "on"
             research.settings_update(**values)
             print(json.dumps(research.status(), indent=2))
-        elif action in ("request", "deeper", "add-fixture"):
+        elif action in ("request", "deeper", "add-fixture", "add-url"):
             if action == "request":
                 job_id, created = research.request_editorial(args.id, None)
             elif action == "deeper":
                 job_id, created = research.request_deeper(args.id)
+            elif action == "add-url":
+                job_id, created = research.request_evidence(args.id, args.url, args.kind)
             else:
                 job_id, created = research.request_fixture(read_candidate(read_json(args.file, 32_000)))
             print(f"Investigation #{job_id} {'queued' if created else 'already exists'}.")

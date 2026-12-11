@@ -2,11 +2,12 @@
 
 import json
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .control import transaction
 from .local import ScoutError
-from .research import Candidate, MAX_DEPTH, ResearchDocument, editorial_candidate, read_candidate
+from .research import Candidate, MAX_DEPTH, ResearchDocument, Source, editorial_candidate, read_candidate
+from .research_progress import RESEARCH_PROGRESS_SCHEMA, ResearchProgress, reviewable_url
 
 MAX_ATTEMPTS = 3
 
@@ -109,7 +110,7 @@ CREATE TABLE IF NOT EXISTS investigation_decisions (
     feedback TEXT,
     decided_at REAL NOT NULL
 );
-"""
+""" + RESEARCH_PROGRESS_SCHEMA
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ class ResearchJob:
 class InvestigationStore:
     def __init__(self, db):
         self.db = db
+        self.progress = ResearchProgress(db)
 
     def settings(self) -> dict:
         return dict(self.db.execute("SELECT * FROM investigation_settings WHERE id = 1").fetchone())
@@ -217,9 +219,44 @@ class InvestigationStore:
             if not row:
                 raise ScoutError("Choose a completed investigation to request deeper research.")
             candidate = read_candidate(json.loads(row["candidate"]))
-            return self._enqueue(candidate, row["editorial_id"], request_key, True)
+            result = self._enqueue(candidate, row["editorial_id"], request_key, True)
+            if result[1]:
+                self._copy_url_approvals(job_id, result[0])
+            return result
 
-    def _enqueue(self, candidate: Candidate, editorial_id, key, deeper):
+    def _copy_url_approvals(self, source_job, target_job):
+        self.db.execute("""INSERT OR IGNORE INTO research_url_approvals
+            SELECT ?, url, kind, approved_by, approved_at FROM research_url_approvals WHERE job_id = ?""", (target_job, source_job))
+
+    def request_evidence(self, job_id, url, kind="public", request_key=None, user_id=None):
+        url = reviewable_url(url)
+        if kind not in ("public", "official", "independent"):
+            raise ScoutError("Choose public, official, or independent.")
+        with transaction(self.db):
+            if request_key:
+                previous = self.db.execute("SELECT job_id FROM investigation_requests WHERE key = ?", (request_key,)).fetchone()
+                if previous:
+                    return previous[0], False
+            row = self.db.execute("""SELECT editorial_id, candidate, state FROM investigation_jobs
+                WHERE id = ? AND provenance = 'independent_fixture'""", (job_id,)).fetchone()
+            if not row or row["state"] != "done":
+                raise ScoutError("Choose a completed investigation to add a reviewed URL.")
+            candidate = read_candidate(json.loads(row["candidate"]))
+            known = self.progress.approval(job_id, url)
+            if known == kind:
+                return job_id, False
+            other = tuple(source for source in candidate.sources if source.url != url)
+            updated = replace(candidate, sources=(Source(url, kind), *other[:MAX_DEPTH - 1]))
+            target, created = self._enqueue(updated, row["editorial_id"], request_key, False, refresh=True)
+            if not created and self.job(target)["state"] == "running" and self.progress.approval(target, url) != kind:
+                raise ScoutError("A matching investigation is running. Add the URL after it finishes.")
+            self._copy_url_approvals(job_id, target)
+            self.db.execute("""INSERT INTO research_url_approvals VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (job_id, url) DO UPDATE SET kind = excluded.kind,
+                approved_by = excluded.approved_by, approved_at = excluded.approved_at""", (target, url, kind, user_id, time.time()))
+            return target, created
+
+    def _enqueue(self, candidate: Candidate, editorial_id, key, deeper, *, refresh=False):
         encoded = json.dumps(asdict(candidate))
         candidate = read_candidate(json.loads(encoded))
         if key:
@@ -235,8 +272,10 @@ class InvestigationStore:
         fresh = existing and existing["checked_at"] and existing["checked_at"] > time.time() - settings["ttl_seconds"]
         created = not existing or (
             existing["state"] not in ("queued", "running")
-            and (deeper or (existing["state"] == "done" and not fresh))
+            and (deeper or refresh or (existing["state"] == "done" and not fresh))
         )
+        if refresh and existing and self.progress.approval(existing["id"], candidate.sources[0].url) == candidate.sources[0].kind:
+            created = False
         if created:
             depth = settings["depth"]
             if deeper and existing:
@@ -404,6 +443,7 @@ class InvestigationStore:
                 UPDATE investigation_attempts SET duration_ms = max(0, CAST((? - started_at) * 1000 AS INTEGER)),
                     error = 'interrupted' WHERE duration_ms IS NULL
             """, (time.time(),))
+            self.db.execute("UPDATE research_events SET duration_ms = 0, error = 'interrupted' WHERE duration_ms IS NULL")
             self.db.execute("""
                 UPDATE investigation_jobs SET state = CASE WHEN attempts >= ? THEN 'failed' ELSE 'queued' END,
                     ready_at = 0, error = 'interrupted' WHERE state = 'running'
@@ -422,6 +462,17 @@ class InvestigationStore:
                     WHERE other.digest = investigation_jobs.digest AND other.state IN ('queued', 'running')
                 )
             """, (job_id,)).rowcount)
+
+    def on_hold(self, provider: str) -> bool:
+        return self.db.execute("SELECT 1 FROM investigation_holds WHERE provider = ? AND until_at > ?",
+                               (provider, time.time())).fetchone() is not None
+
+    def hold(self, provider: str, retry_at=None):
+        now = time.time()
+        ready = max(now + 60, retry_at) if retry_at is not None else now + 3600
+        with self.db:
+            self.db.execute("""INSERT INTO investigation_holds VALUES (?, ?)
+                ON CONFLICT (provider) DO UPDATE SET until_at = max(until_at, excluded.until_at)""", (provider, ready))
 
     def decision(self, job_id: int, user_id: int, action: str, feedback: str | None = None):
         if action not in ("approve", "reject", "hands_on") or not 0 < user_id < 2**63 or (

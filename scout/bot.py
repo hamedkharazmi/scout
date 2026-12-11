@@ -248,6 +248,8 @@ def investigation_page(control, action="home"):
                 buttons.append([(f"Report #{job['id']}", f"investigation:report:{job['id']}")])
             elif job["state"] == "failed":
                 buttons.append([(f"Retry #{job['id']}", f"investigation:retry:{job['id']}")])
+            else:
+                buttons.append([(f"Progress #{job['id']}", f"investigation:progress:{job['id']}")])
         buttons.append([("Investigations", "investigations")])
         return "\n".join(lines), keyboard(buttons)
     if action.startswith("report:"):
@@ -273,8 +275,33 @@ def investigation_page(control, action="home"):
                                for index in range(start, min(start + 3, len(report["claims"]) + 1))])
         job = store.job(job_id)
         if job and job.get("state") == "done":
-            buttons.insert(0, [("Investigate deeper", f"investigation:deeper:{job_id}")])
+            buttons.insert(0, [("Investigate deeper", f"investigation:deeper:{job_id}"), ("Research details", f"investigation:progress:{job_id}")])
         return "\n".join(lines), keyboard(buttons)
+    if action.startswith("progress:"):
+        job_id = positive(action.split(":", 1)[1])
+        job = store.job(job_id)
+        if not job:
+            raise ScoutError("Investigation is unavailable.")
+        lines = [f"Investigation #{job_id} · {job['state']}"]
+        progress = store.progress.status(job_id)
+        if progress:
+            budget = progress["limits"]
+            tokens = progress["input_tokens"] + progress["output_tokens"]
+            lines.extend([f"Stage · {clean_text(progress['phase'].replace('_', ' '), 50)}",
+                          f"Rounds {progress['ai_calls']}/{budget['rounds']} · AI calls {progress['ai_calls']}/{budget['ai_calls']}",
+                          f"Searches {progress['searches']}/{budget['searches']} · Pages {progress['pages']}/{budget['pages']}",
+                          f"Reported tokens {tokens}/{budget['tokens']} · Evidence {progress['evidence']}",
+                          f"Recorded work {progress['duration_ms'] / 1000:.1f}s · Deadline {budget['seconds']}s"])
+            if progress["stop"]:
+                lines.append(clean_text(progress["stop"], 450))
+            for lead in progress["sources"][:6]:
+                lines.append(f"{clean_text(lead['origin'], 24)} · {clean_text(lead['url'], 155)}")
+        report = store.report(job_id)
+        if report:
+            lines.extend(f"Unresolved · {clean_text(question, 140)}" for question in report.get("questions", [])[:6])
+        lines.append(f"To approve a permitted URL for follow-up, use /investigation_url {job_id} public HTTPS_URL.")
+        button = ("Report", f"investigation:report:{job_id}") if report else ("Refresh", f"investigation:progress:{job_id}")
+        return "\n".join(lines), keyboard([[button], [("Investigations", "investigations")]])
     if action.startswith("claim:"):
         _, raw_id, raw_index = action.split(":")
         job_id, index = positive(raw_id), positive(raw_index)
@@ -292,7 +319,8 @@ def investigation_page(control, action="home"):
             except ScoutError:
                 continue
             if len(url) <= 240:
-                lines.append(f"{clean_text(evidence['kind'], 20)} · {clean_text(evidence.get('checked_at'), 30)}\n"
+                identity = f"Evidence {evidence['evidence_id']} · " if evidence.get("evidence_id") else ""
+                lines.append(f"{identity}{clean_text(evidence['kind'], 20)} · {clean_text(evidence.get('checked_at'), 30)}\n"
                              f"{url}\n{clean_text(evidence.get('excerpt'), 90)}")
         return "\n".join(lines), keyboard([[("Report", f"investigation:report:{job_id}")]])
     raise ValueError
@@ -385,6 +413,8 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         return investigation_page(control)
     if action == "investigation" and len(parts) == 3 and parts[1] == "report":
         return investigation_page(control, f"report:{positive(parts[2])}")
+    if action == "investigation" and len(parts) == 3 and parts[1] == "progress":
+        return investigation_page(control, f"progress:{positive(parts[2])}")
     if action == "investigation" and len(parts) == 3 and parts[1] == "list" and parts[2] in ("pending", "done", "failed"):
         return investigation_page(control, f"list:{parts[2]}")
     if action == "investigation" and len(parts) == 4 and parts[1] == "claim":
@@ -515,6 +545,25 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
             body = "Investigation decision saved."
         except ValueError:
             body = "Use /investigation_feedback JOB_ID approve|reject|hands_on [TEXT]."
+        except ScoutError as error:
+            body = clean_text(error, 300)
+        await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
+
+    @dp.message(Command("investigation_url"))
+    async def investigation_url_command(message: Message, event_update: Update):
+        if not message.from_user or not allowed_message(message, message.from_user.id):
+            return
+        control.register_user(message.from_user.id)
+        parts = (message.text or "").split()
+        try:
+            if len(parts) != 4:
+                raise ValueError
+            key = f"bot:{bot_id}:update:{event_update.update_id}"
+            job_id, created = InvestigationStore(control.db).request_evidence(
+                positive(parts[1]), parts[3], parts[2], key, user_id=message.from_user.id)
+            body = f"Investigation #{job_id} {'queued with the reviewed URL' if created else 'already requested'}."
+        except ValueError:
+            body = "Use /investigation_url JOB_ID public|official|independent HTTPS_URL for a permitted public document."
         except ScoutError as error:
             body = clean_text(error, 300)
         await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)

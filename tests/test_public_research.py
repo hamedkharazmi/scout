@@ -85,6 +85,19 @@ class PublicResearchTests(unittest.TestCase):
         self.assertEqual(doc.title, "octo/project")
         self.assertEqual(doc.text, "Full name: octo/project\nFork: False\nOfficial URL: https://github.com/octo/project\nHomepage: https://example.org\nLicense SPDX: MIT")
 
+    def test_github_search_is_fixed_bounded_and_does_not_follow_redirects(self):
+        fetcher = PublicFetcher(["api.github.com"])
+        data = b'{"items":[{"full_name":"octo/project","html_url":"https://private.example/"},{"full_name":"bad/../path"}]}'
+        with patch.object(fetcher, "_request", return_value=(200, "", data, "application/json")) as request:
+            self.assertEqual(asyncio.run(fetcher.search_github("project alpha")), ["https://api.github.com/repos/octo/project"])
+            with self.assertRaises(FetchError):
+                asyncio.run(fetcher.search_github("project&redirect=https://private.example"))
+            request.assert_called_once_with("api.github.com", "/search/repositories?q=project+alpha+in%3Aname&per_page=3")
+        with patch.object(fetcher, "_request", return_value=(302, "https://private.example", b"", None)) as request:
+            with self.assertRaises(FetchError):
+                asyncio.run(fetcher.search_github("project"))
+            request.assert_called_once()
+
     def test_http_statuses_use_distinct_safe_codes(self):
         fetcher = PublicFetcher(["example.com", "api.github.com"])
         cases = [(429, {}, "rate_limited"), (404, {}, "not_found"),

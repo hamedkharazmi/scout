@@ -102,7 +102,7 @@ uv run --no-project scout research report INVESTIGATION_ID
 
 Omit `--once` to process jobs continuously. Use `scout research status` for queue and usage counts. The private bot's **Investigations** menu shows pending jobs, reports with claim-level evidence, and failed jobs. It also supports decisions, deeper research, and `/investigation_feedback JOB_ID approve|reject|hands_on [TEXT]`. Decisions are recorded for review. Marking a job for hands-on testing does not start a test.
 
-The public provider retrieves allowlisted HTTPS documents and documented GitHub repository metadata. Approval and source credibility depend on reviewed catalog rules. The current verifier leaves evidence it cannot resolve unverified. Telegram posts stay outside the investigation pipeline. [Research controls and source catalog](docs/investigation.md#reproduce-and-operate)
+The public provider retrieves allowlisted HTTPS documents and documented GitHub repository metadata. Enable `scout research worker --analysis codex` to plan research and analyze evidence for unfamiliar claims. Add `--search github` to discover repositories through GitHub's public API. In the private bot, **Research details** shows sources, unresolved claims and usage. `/investigation_url JOB_ID public HTTPS_URL` approves a permitted exact destination and queues a follow-up. Source attribution and validated evidence determine the verdict. Telegram posts stay outside the investigation pipeline. [Controls, budgets and benchmarks](docs/intelligent-research.md)
 
 ## Verify Scout
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from .local import ScoutError
 
@@ -297,3 +297,22 @@ class PublicFetcher:
                 raise FetchError("unsupported_content")
             return Document(current, title, text, published_at)
         raise FetchError("redirect_limit")
+
+    async def search_github(self, terms: str) -> list[str]:
+        """Use only the fixed repository search route, with bounded keyword input."""
+        host = "api.github.com"
+        if host not in self.allowed_hosts or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}", terms):
+            raise FetchError("invalid_url")
+        path = "/search/repositories?" + urlencode({"q": terms + " in:name", "per_page": 3})
+        status, _, body, media = await asyncio.to_thread(self._request, host, path)
+        if status != 200 or (media or "").split(";", 1)[0].strip() != "application/json":
+            raise FetchError("unsupported_content")
+        try:
+            items = json.loads(body)["items"]
+            if not isinstance(items, list):
+                raise ValueError
+            names = (item.get("full_name") for item in items[:3] if isinstance(item, dict))
+            return [f"https://api.github.com/repos/{name}" for name in names
+                    if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", name)]
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise FetchError("unsupported_content") from None
