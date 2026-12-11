@@ -108,6 +108,7 @@ class Store:
         self.editorial = EditorialStore(self.db)
         self.investigation = InvestigationStore(self.db)
         self.editorial.initialize_rules()
+        self.editorial.memory.initialize()
 
     def sources(self, *, counts=False) -> list[Source]:
         query = """

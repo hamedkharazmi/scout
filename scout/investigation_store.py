@@ -5,6 +5,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 
 from .control import transaction
+from .editorial_memory import EditorialMemory
 from .local import ScoutError
 from .research import Candidate, MAX_DEPTH, ResearchDocument, Source, editorial_candidate, read_candidate
 from .research_progress import RESEARCH_PROGRESS_SCHEMA, ResearchProgress, reviewable_url
@@ -191,9 +192,7 @@ class InvestigationStore:
         report = json.loads(row[0])
         if row["editorial"]:
             report["editorial"] = json.loads(row["editorial"])
-        report["decisions"] = [dict(row) for row in self.db.execute("""
-            SELECT action, feedback, decided_at FROM investigation_decisions WHERE job_id = ? ORDER BY id DESC LIMIT 5
-        """, (job_id,))]
+        report["decisions"] = EditorialMemory(self.db).decisions("investigation", job_id)
         return report
 
     def _eligible_editorial(self, editorial_id: int):
@@ -480,19 +479,4 @@ class InvestigationStore:
                 ON CONFLICT (provider) DO UPDATE SET until_at = max(until_at, excluded.until_at)""", (provider, ready))
 
     def decision(self, job_id: int, user_id: int, action: str, feedback: str | None = None):
-        if action not in ("approve", "reject", "hands_on") or not 0 < user_id < 2**63 or (
-            feedback is not None and (len(feedback) > 500 or "\x00" in feedback)
-        ):
-            raise ScoutError("Choose a valid decision and feedback up to 500 characters.")
-        with transaction(self.db):
-            if self.db.execute("SELECT 1 FROM investigation_reports WHERE job_id = ?", (job_id,)).fetchone() is None:
-                raise ScoutError("A decision requires a completed investigation.")
-            previous = self.db.execute("""
-                SELECT action, feedback FROM investigation_decisions WHERE job_id = ? AND user_id = ?
-                ORDER BY id DESC LIMIT 1
-            """, (job_id, user_id)).fetchone()
-            if previous and tuple(previous) == (action, feedback):
-                return
-            self.db.execute("""
-                INSERT INTO investigation_decisions (job_id, user_id, action, feedback, decided_at) VALUES (?, ?, ?, ?, ?)
-            """, (job_id, user_id, action, feedback, time.time()))
+        EditorialMemory(self.db).record_feedback("investigation", job_id, user_id, action, feedback)

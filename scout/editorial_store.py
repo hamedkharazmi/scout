@@ -3,9 +3,11 @@
 import hashlib
 import json
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .control import transaction
+from .editorial_memory import EditorialMemory
+from .editorial_profiles import EditorialProfiles
 from .local import ScoutError
 from .providers import DEFAULT_RULES, MAX_INPUT, MAX_RULE, EvaluationInput, ProviderError, ProviderResult, Rules, Usage
 from .research import read_candidate
@@ -121,6 +123,8 @@ class Work:
 class EditorialStore:
     def __init__(self, db):
         self.db = db
+        self.memory = EditorialMemory(db)
+        self.profiles = EditorialProfiles(db)
 
     def initialize_rules(self):
         with transaction(self.db):
@@ -154,7 +158,7 @@ class EditorialStore:
             ))
 
     def rules(self) -> Rules:
-        return Rules(*self.db.execute("SELECT * FROM editorial_rules ORDER BY version DESC LIMIT 1").fetchone())
+        return Rules(*self.db.execute("SELECT * FROM editorial_rules WHERE version = ?", (self.profiles.active(),)).fetchone())
 
     def update_rule(self, field: str, value: str) -> int:
         value = value.strip()
@@ -164,12 +168,9 @@ class EditorialStore:
             current = self.rules()
             if getattr(current, field) == value:
                 return current.version
-            version = current.version + 1
-            self.db.execute("INSERT INTO editorial_rules VALUES (?, ?, ?)", (
-                version, value if field == "priorities" else current.priorities,
-                value if field == "depriorities" else current.depriorities,
-            ))
-            return version
+            return self.profiles.new_version(value if field == "priorities" else current.priorities,
+                                             value if field == "depriorities" else current.depriorities,
+                                             "manual_edit", current.version)
 
     def admit_fixture(self, name: str, text: str) -> tuple[int, bool]:
         text = text.strip()
@@ -228,21 +229,12 @@ class EditorialStore:
             raise ScoutError("This editorial candidate is unavailable.")
         data = dict(row)
         data["evaluation"] = json.loads(data["evaluation"]) if data["evaluation"] else {}
-        recent = self.db.execute("SELECT action FROM candidate_review WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
-        data["decision"] = recent[0] if recent else None
+        recent = self.memory.decisions("candidate", job_id, 1)
+        data["decision"] = recent[0]["action"] if recent else None
         return data
 
     def review_candidate(self, job_id, user_id, action, feedback=None):
-        if (not 0 < user_id < 2**63 or action not in {"approve", "reject", "hands_on"}
-                or (feedback is not None and (len(feedback) > 500 or "\x00" in feedback))):
-            raise ScoutError("Choose approve, reject, or hands_on and optional feedback up to 500 characters.")
-        with transaction(self.db):
-            self.candidate_review(job_id)
-            previous = self.db.execute("""SELECT action, feedback FROM candidate_review WHERE job_id = ? AND user_id = ?
-                ORDER BY id DESC LIMIT 1""", (job_id, user_id)).fetchone()
-            if not previous or tuple(previous) != (action, feedback):
-                self.db.execute("INSERT INTO candidate_review (job_id, user_id, action, feedback, decided_at) VALUES (?, ?, ?, ?, ?)",
-                                (job_id, user_id, action, feedback, time.time()))
+        self.memory.record_feedback("candidate", job_id, user_id, action, feedback)
 
     def status(self) -> dict:
         data = dict(self.db.execute("""
@@ -252,7 +244,7 @@ class EditorialStore:
                 (SELECT count(*) FROM editorial_jobs WHERE state = 'failed') AS failed,
                 (SELECT count(*) FROM editorial_jobs WHERE state = 'filtered') AS filtered,
                 (SELECT count(*) FROM editorial_results) AS completed,
-                (SELECT max(version) FROM editorial_rules) AS rule_version
+                (SELECT active_profile FROM memory_settings WHERE id = 1) AS rule_version
             FROM editorial_settings WHERE id = 1
         """).fetchone())
         if data["heartbeat"] is not None and time.time() - data["heartbeat"] > 30:
@@ -434,6 +426,21 @@ class EditorialStore:
             self.db.executemany("""
                 UPDATE editorial_jobs SET state = 'filtered', error = 'preprocessing' WHERE id = ?
             """, excluded)
+
+    def batch_payloads(self, work):
+        cfg = self.memory.settings()
+        if not cfg["example_limit"] or not cfg["item_budget"] or not cfg["batch_budget"]:
+            return [item.payload for item in work]
+        # Allocate each member a fixed share so candidates cannot consume one another's context.
+        budget = min(cfg["item_budget"], cfg["batch_budget"] // len(work)) - 24
+        payloads = []
+        for item in work:
+            row = self.db.execute("""SELECT i.id,i.name FROM editorial_inputs i
+                JOIN editorial_jobs j ON j.input_id=i.id WHERE j.id=?""", (item.id,)).fetchone()
+            context = self.memory.retrieve(item.payload.text, name=row["name"], exclude=f"input:{row['id']}",
+                                           limit=cfg["example_limit"], budget=budget)
+            payloads.append(replace(item.payload, memory=context))
+        return payloads
 
     def complete(self, work: Work, value: ProviderResult, elapsed: int):
         self.finish_batch((work,), {work.id: value.evaluation}, {}, value.usage, elapsed)

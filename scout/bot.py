@@ -16,6 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.token import TokenValidationError
 
 from .control import HEARTBEAT_STALE_AFTER
+from .editorial_memory import FEEDBACK_LABELS
 from .editorial_store import EditorialStore
 from .investigation_store import InvestigationStore
 from .research import public_url
@@ -111,6 +112,11 @@ def keyboard(rows):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=title, callback_data=data) for title, data in row] for row in rows
     ])
+
+
+def feedback_buttons(prefix, job_id):
+    buttons = [(label, f"{prefix}:decision:{job_id}:{action}") for action, label in FEEDBACK_LABELS.items()]
+    return [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
 
 
 def home(control):
@@ -274,7 +280,8 @@ def investigation_page(control, action="home"):
         recent = report.get("decisions", [])
         if recent:
             lines.append(f"Latest operator decision: {clean_text(recent[0]['action'], 50)}")
-        buttons = [[(title, f"investigation:decision:{job_id}:{value}") for title, value in (("Approve", "approve"), ("Reject", "reject"), ("Hands on", "hands_on"))], [("Investigations", "investigations")]]
+        buttons = [*feedback_buttons("investigation", job_id), [("Investigations", "investigations")]]
+        lines.append(f"Add a note with /investigation_feedback {job_id} DECISION [TEXT].")
         for index, claim in enumerate(report.get("claims", [])[:12], 1):
             lines.append(f"Claim {index} · {clean_text(claim.get('status'), 30)} · {clean_text(claim.get('text'), 100)}")
         for start in range(1, len(report.get("claims", [])) + 1, 3):
@@ -363,8 +370,38 @@ def candidate_page(control, job_id):
         buttons.append([("Investigation", f"investigation:{view}:{investigation['id']}")])
     elif item["state"] == "done":
         lines.append(f"Use /investigate {job_id} to request a review of the evidence.")
-    lines.append(f"Use /candidate_feedback {job_id} approve|reject|hands_on [feedback] to record your decision.")
-    return "\n".join(lines), keyboard([*buttons, [("AI editorial", "ai"), ("Menu", "home")]])
+    lines.append(f"Add a note with /candidate_feedback {job_id} DECISION [TEXT].")
+    return "\n".join(lines), keyboard([*buttons, *feedback_buttons("candidate", job_id), [("AI editorial", "ai"), ("Menu", "home")]])
+
+
+def memory_page(control, proposal_id=None):
+    editorial = EditorialStore(control.db)
+    if proposal_id is None:
+        state = editorial.memory.status()
+        lines = ["Editorial memory", f"Active profile v{state['active_profile']}",
+                 f"Published examples {state['published_examples']} · Approved {state['approved_examples']} · Other reviewed {state['negative_examples']}",
+                 f"New feedback {state['new_feedback']}/{state['feedback_threshold']}"]
+        if state["pending_proposal"]:
+            buttons = [[("Review proposal", f"memory:proposal:{state['pending_proposal']}")]]
+        elif state["new_feedback"] >= state["feedback_threshold"]:
+            buttons = [[("Generate proposal", "memory:propose")]]
+        else:
+            buttons = []
+        return "\n".join(lines), keyboard([*buttons, [("AI editorial", "ai")]])
+    proposal = editorial.profiles.proposal(proposal_id)
+    lines = [f"Editorial proposal #{proposal_id} · {proposal['state']}", f"Based on profile v{proposal['base_version']}"]
+    for change in proposal["changes"]:
+        lines.extend(["", f"{change['field'].title()} · {change['addition']}", change["reason"],
+                      f"{change['count']} matching decisions · {change['risk']}"])
+        for example in change["examples"]:
+            title = clean_text(example["name"], 80)
+            note = clean_text(example["feedback"], 110)
+            lines.append(f"• {example['origin'].title()} #{example['target_id']} · {title}" + (f" · {note}" if note else ""))
+    footer = [[("Editorial memory", "memory")]]
+    if proposal["state"] == "pending":
+        footer.insert(0, [(f"Approve and activate #{proposal_id}", f"memory:approve:{proposal_id}"),
+                          ("Dismiss", f"memory:dismiss:{proposal_id}")])
+    return "\n".join(lines), keyboard(footer)
 
 
 def editorial_page(control, action="ai"):
@@ -379,6 +416,7 @@ def editorial_page(control, action="ai"):
         return body, keyboard([
             [("Enable" if not status['enabled'] else "Disable", f"editorial:toggle:{int(not status['enabled'])}")],
             [("Usage", "editorial:usage"), ("Rules", "editorial:rules")],
+            [("Editorial memory", "memory")],
             [("Recent evaluations", "editorial:results")],
             [("Failed jobs", "editorial:failed"), ("Menu", "home")],
         ])
@@ -449,8 +487,33 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         return editorial_page(control)
     if data == "candidate_help":
         return CANDIDATE_HELP, keyboard([[('Menu', 'home')]])
-    if data.startswith("candidate:"):
-        return candidate_page(control, positive(data.split(":", 1)[1]))
+    if action == "candidate" and len(parts) == 2:
+        return candidate_page(control, positive(parts[1]))
+    if action == "candidate" and len(parts) == 4 and parts[1] == "decision" and parts[3] in FEEDBACK_LABELS:
+        if user_id is None:
+            raise ValueError
+        job_id = positive(parts[2])
+        EditorialStore(control.db).review_candidate(job_id, user_id, parts[3])
+        return candidate_page(control, job_id)
+    if action == "memory":
+        if len(parts) == 1:
+            return memory_page(control)
+        if user_id is None:
+            raise ValueError
+        profiles = EditorialStore(control.db).profiles
+        if data == "memory:propose":
+            proposal_id, _ = profiles.propose()
+            return memory_page(control, proposal_id)
+        if len(parts) == 3:
+            proposal_id = positive(parts[2])
+            if parts[1] == "proposal":
+                return memory_page(control, proposal_id)
+            if parts[1] == "approve":
+                profiles.approve(proposal_id, actor=user_id)
+                return memory_page(control, proposal_id)
+            if parts[1] == "dismiss":
+                profiles.dismiss(proposal_id)
+                return memory_page(control, proposal_id)
     if data == "investigations":
         return investigation_page(control)
     if action == "investigation" and len(parts) == 3 and parts[1] == "toggle" and parts[2] in ("0", "1"):
@@ -474,7 +537,7 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         if not InvestigationStore(control.db).retry(job_id):
             raise ScoutError("This investigation is no longer failed.")
         return investigation_page(control)
-    if action == "investigation" and len(parts) == 4 and parts[1] == "decision" and parts[3] in ("approve", "reject", "hands_on"):
+    if action == "investigation" and len(parts) == 4 and parts[1] == "decision" and parts[3] in FEEDBACK_LABELS:
         if user_id is None:
             raise ValueError
         InvestigationStore(control.db).decision(positive(parts[2]), user_id, parts[3])
@@ -592,13 +655,17 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 body, buttons = candidate_page(control, candidate_id)
             elif command == "/candidate" and len(parts) == 2:
                 body, buttons = candidate_page(control, positive(parts[1]))
-            elif command == "/candidate_feedback" and len(parts) >= 3:
+            elif command == "/candidate_feedback":
+                if message.forward_origin or len(parts) < 3 or parts[2] not in FEEDBACK_LABELS:
+                    raise ValueError
                 store.review_candidate(positive(parts[1]), message.from_user.id, parts[2], parts[3] if len(parts) == 4 else None)
                 body = "Candidate decision saved."
             else:
                 body = CANDIDATE_HELP
         except (ScoutError, ValueError) as error:
-            body = clean_text(error, 300) if isinstance(error, ScoutError) else CANDIDATE_HELP
+            body = clean_text(error, 300) if isinstance(error, ScoutError) else (
+                "Use /candidate_feedback JOB_ID " + "|".join(FEEDBACK_LABELS) + " [TEXT]."
+                if command == "/candidate_feedback" else CANDIDATE_HELP)
         await message.answer(body, reply_markup=buttons, link_preview_options=NO_PREVIEW, protect_content=True)
 
     @dp.message(Command("investigation_feedback"))
@@ -608,12 +675,12 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
         control.register_user(message.from_user.id)
         parts = (message.text or "").split(maxsplit=3)
         try:
-            if len(parts) < 3 or parts[2] not in ("approve", "reject", "hands_on"):
+            if message.forward_origin or len(parts) < 3 or parts[2] not in FEEDBACK_LABELS:
                 raise ValueError
             InvestigationStore(control.db).decision(positive(parts[1]), message.from_user.id, parts[2], parts[3] if len(parts) == 4 else None)
             body = "Investigation decision saved."
         except ValueError:
-            body = "Use /investigation_feedback JOB_ID approve|reject|hands_on [TEXT]."
+            body = "Use /investigation_feedback JOB_ID " + "|".join(FEEDBACK_LABELS) + " [TEXT]."
         except ScoutError as error:
             body = clean_text(error, 300)
         await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)

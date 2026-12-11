@@ -33,6 +33,21 @@ def add_parser(commands, positive_int):
     draft = actions.add_parser("stage-candidate", help="stage a local candidate for private bot submission")
     draft.add_argument("file", type=Path)
     draft.add_argument("--independent", required=True, action="store_true", help="attest to independent authorship and permitted links")
+    memory = actions.add_parser("memory", help="manage the local editorial reference library and profiles")
+    memory_actions = memory.add_subparsers(dest="memory_action", required=True)
+    for name in ("status", "feedback", "profiles", "propose"):
+        memory_actions.add_parser(name)
+    archive = memory_actions.add_parser("import-x", help="import an owner-supplied @The_MissAI JSON archive")
+    archive.add_argument("file", type=Path)
+    archive.add_argument("--owned", action="store_true", required=True, help="confirm ownership and permission to process these posts")
+    memory_config = memory_actions.add_parser("configure")
+    for name in ("example-limit", "item-budget", "batch-budget", "feedback-threshold"):
+        memory_config.add_argument(f"--{name}", type=int)
+    for name in ("proposal", "approve", "dismiss", "rollback"):
+        operation = memory_actions.add_parser(name)
+        operation.add_argument("identifier", type=positive_int)
+        if name in ("approve", "rollback"):
+            operation.add_argument("--confirm", action="store_true", required=True)
     retry = actions.add_parser("retry", help="retry a failed job")
     retry.add_argument("job_id", type=positive_int)
     rules = actions.add_parser("set-rule", help="create a new editorial rule version")
@@ -67,7 +82,9 @@ def run_command(args, data_dir, db_path, run_with_signals):
 
     with open_store(db_path) as store:
         editorial = store.editorial
-        if action in ("enable", "disable"):
+        if action == "memory":
+            print(json.dumps(run_memory(args, editorial), indent=2, ensure_ascii=False))
+        elif action in ("enable", "disable"):
             editorial.set_enabled(action == "enable")
             print(f"AI processing {action}d for independent synthetic fixtures.")
         elif action == "stage-candidate":
@@ -114,3 +131,29 @@ def run_command(args, data_dir, db_path, run_with_signals):
                 "calls": lambda: editorial.calls(10),
             }
             print(json.dumps(views[action](), indent=2))
+
+
+def run_memory(args, editorial):
+    action = args.memory_action
+    library, profiles = editorial.memory, editorial.profiles
+    if action == "import-x":
+        return library.import_x(read_json(args.file, 32_000_000))
+    if action == "configure":
+        settings = ("example_limit", "item_budget", "batch_budget", "feedback_threshold")
+        library.configure(**{key: getattr(args, key) for key in settings if getattr(args, key) is not None})
+    if action == "profiles":
+        return profiles.versions()
+    if action == "feedback":
+        return library.recent_feedback()
+    if action == "propose":
+        proposal, _ = profiles.propose()
+        return profiles.proposal(proposal)
+    if action == "proposal":
+        return profiles.proposal(args.identifier)
+    if action == "approve":
+        return {"active_profile": profiles.approve(args.identifier)}
+    if action == "rollback":
+        profiles.rollback(args.identifier)
+    if action == "dismiss":
+        profiles.dismiss(args.identifier)
+    return library.status()

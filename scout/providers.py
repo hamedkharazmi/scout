@@ -33,6 +33,7 @@ DEFAULT_RULES = Rules(
 class EvaluationInput:
     text: str
     rules: Rules
+    memory: dict | None = None
 
 
 @dataclass(frozen=True)

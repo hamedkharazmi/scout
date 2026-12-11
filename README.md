@@ -106,7 +106,12 @@ The public provider retrieves allowlisted HTTPS documents and documented GitHub 
 
 Native Codex search is the default general-purpose provider with `scout research worker --analysis codex`. It runs in cached mode by default. Select `--native-search-mode live` when needed or `--search off` for URL-only work. `scout research native-search-check` verifies that an isolated native call returns actual results. Scout stores search URLs as leads and validates evidence after a separate permitted retrieval. GitHub remains an explicit scoped option. Tavily stays off unless explicitly selected and requires no credentials for normal operation. [Native search and pilot follow-up](docs/native-codex-search.md)
 
+## Editorial memory
+
+Import your own @The_MissAI posts from local JSON with `scout ai memory import-x FILE --owned`. Scout groups threads and compares a small set of related editorial examples with each new candidate. **AI editorial → Editorial memory** lets you review suggestions after enough feedback accumulates. A profile activates only after approval. [Import format, review controls, and benchmark](docs/editorial-memory.md)
+
 ## Verify Scout
+
 
 Run the automated suite with `uv run --no-project python -m unittest discover -s tests -v`. It uses synthetic Telegram objects, simulated Bot API calls, and temporary databases. For a live collector test on your own channel, follow [the test procedure](docs/telegram-collection.md#live-test-procedure).
 

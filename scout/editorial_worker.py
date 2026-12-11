@@ -46,11 +46,12 @@ async def consume(store: EditorialStore, provider: Provider, *, once: bool, batc
             return round((monotonic() - started) * 1000)
 
         try:
+            payloads = store.batch_payloads(work)
             if len(work) == 1:
-                value = await provider.evaluate(work[0].payload)
+                value = await provider.evaluate(payloads[0])
                 results, errors, usage = {work[0].id: value.evaluation}, {}, value.usage
             else:
-                value = await provider.evaluate_batch([BatchItem(item.id, item.payload) for item in work])
+                value = await provider.evaluate_batch([BatchItem(item.id, payload) for item, payload in zip(work, payloads, strict=True)])
                 results, errors, usage = value.results, value.errors, value.usage
             verified = {}
             rejected = {}

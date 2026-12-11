@@ -35,3 +35,7 @@ Evaluate independently authored synthetic fixtures against versioned editorial r
 ## Investigation and verification
 
 Independently authored synthetic candidates can enter a separate investigation queue using editorial scores or an explicit operator request. Reports retain individual claims, attributable public evidence, limitations, and suggested next actions. Operator decisions and feedback are saved for review. Automated hands-on execution, publication, and Telegram-sourced AI analysis remain outside scope.
+
+## Editorial memory and learning
+
+Scout compares a bounded, relevant set of owner-supplied published examples and operator-reviewed candidates in each editorial batch. It keeps audience engagement, factual verification, duplication, and editorial preferences distinct. A proposed profile change requires explicit approval and can be rolled back. Original records and previous evaluations remain available for review.

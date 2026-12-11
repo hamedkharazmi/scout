@@ -39,6 +39,14 @@ The Codex subprocess runs under bubblewrap with a filesystem separate from Scout
 
 Disabling AI processing stops new claims. An already submitted request may finish.
 
+## Editorial memory and profiles
+
+The operator imports independently owned X posts from normalized local JSON. SQLite stores original posts and provenance separately from grouped thread examples and timestamped engagement. Feedback from candidate and investigation review shares one append-only history keyed to the underlying candidate. Written notes stay local. Typed dispositions can retrieve contrasting examples without entering the evidence store. Existing review tables migrate once to the unified history.
+
+Before each existing editorial call, Scout builds a small per-candidate memory packet using normalized Persian and English terms, FTS5, shared categories, URL and entity keys. Budgeted excerpts and coverage signals travel as untrusted data inside the existing prompt. A familiar tool can still qualify when a feature or technique is new. The worker keeps its original call, concurrency, and token gates.
+
+Editorial rule rows are immutable profile versions. A separate active pointer is used only for future admissions. Deterministic proposals summarize a feedback window and capture their base profile. Explicit approval activates a new version. Rollback changes the active pointer while preserving the history and assignments of existing jobs. Engagement is excluded from learning. [Editorial memory](docs/editorial-memory.md)
+
 ## Investigation worker
 
 `scout research worker` holds its own process lock and shares Scout's SQLite database. It admits independently authored synthetic candidates directly or by completed editorial ID. An optional auto-admission pass applies score thresholds and records which editorial results it considered. It tolerates editorial jobs finishing out of order. Investigation has separate enable, depth, retry, usage and provider-hold controls.
