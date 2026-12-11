@@ -88,6 +88,6 @@ def exclusive_use(path: Path):
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise ScoutError("Another Scout command is using this state. Stop it before retrying.") from None
-        yield
+        yield descriptor
     finally:
         os.close(descriptor)

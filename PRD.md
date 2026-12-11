@@ -20,7 +20,11 @@ The operator approved Telethon. The collection CLI passed the live proof of conc
 
 ## Telegram bot control
 
-Authorized Telegram users can manage joined channels, pause and resume collection, request bounded history, inspect recent posts and collector health, and opt into alerts. The bot and collector can restart independently with shared local configuration and backfill progress. Raw-text alerts start disabled. AI processing and additional platform collectors are deferred.
+Authorized Telegram users can manage joined channels, pause and resume collection, request bounded history, inspect recent posts and collector health, and opt into alerts. The bot and collector can restart independently with shared local configuration and backfill progress. Raw-text alerts start disabled.
+
+## AI editorial filtering
+
+Evaluate independently authored synthetic fixtures against versioned editorial rules, using Codex CLI or a deterministic mock. Preserve the scores, summary, reasoning, unverified claims, suggested next action, and attempt history. Authorized users can view and manage this workflow through the Telegram bot. Real Telegram posts remain outside the AI input pathway until the intended use has a documented basis.
 
 ## Open product decisions
 

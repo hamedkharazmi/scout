@@ -27,7 +27,17 @@ The single collector claims backfill jobs and resumes any prior running job at i
 
 A newly inserted live post and any opted-in notification rows commit together. The bot checks the current allowlist and preferences, reserves a delivery before sending, and retries only an explicit Telegram rate limit. The Bot API offers no send idempotency key. A crash after reserving a delivery or an ambiguous network result leaves it unconfirmed and prevents automatic resending. This favors avoiding duplicates over guaranteed delivery. Unconfirmed counts are shown in Health. [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage)
 
-Later work can add a general job queue, editorial evaluation, and verification as handlers triggered by stored posts. AI providers will sit behind an interface owned by the verification stage. Each source's permissions determine which downstream processing is available.
+## Editorial worker
+
+A separately locked `scout ai worker` process handles editorial jobs. The worker and bot are SQLite clients. The worker depends on the provider protocol in `scout.providers`. The mock returns deterministic heuristic results. The Codex adapter runs the verified CLI release with saved ChatGPT authentication and a restrictive tool profile. Model recommendations are stored as data for operator review.
+
+Only local independent synthetic inputs can be admitted. The editorial process does not query the Telegram corpus. The bot changes operational settings, displays evaluations, and edits rules through predefined criteria. Independently authored criteria can also be configured locally. [Eligibility and provider verification](docs/editorial-provider.md)
+
+The queue records an immutable rule version and enforces one job and one stored result per fixture and version. An exact text digest deduplicates admissions. Before dispatch the worker checks configured literal exclusions and assembles a same-version batch, bounded by item count, UTF-8 size and fill time. It records one call reservation plus one attempt per item. SQLite writer transactions protect claims, budgets, results, call metrics and retry state. Incomplete batches preserve valid results and retry only unresolved items. A restart closes abandoned attempts and requeues work within its retry budget. A crash after remote execution but before commit can consume provider usage again. The subprocess guard keeps the worker lock while it closes local children.
+
+The Codex subprocess runs under bubblewrap with a filesystem separate from Scout, an empty inherited environment, a read-only mount of the exact Codex sign-in cache, and temporary input and output paths. The CLI safety profile disables tools, and its command namespace has networking disabled. Codex itself uses host network access for authentication and inference. The bot and collector credentials and production database stay outside this mount namespace.
+
+Disabling AI processing stops new claims. An already submitted request may finish. Investigation, evidence retrieval, and publication remain separate future stages.
 
 ## Data and credentials
 

@@ -16,6 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.token import TokenValidationError
 
 from .control import HEARTBEAT_STALE_AFTER
+from .editorial_store import EditorialStore
 from .local import ScoutError
 
 PAGE_SIZE = 8
@@ -27,6 +28,24 @@ SETTING_ACTIONS = {
     "raw_on": ("raw", True), "raw_off": ("raw", False),
 }
 SOURCE_ACTIONS = {"enable", "disable", "remove", "notify_on", "notify_off"}
+RULE_PRESETS = {
+    "tools": "Useful AI tools.",
+    "techniques": "Practical AI techniques.",
+    "affordable": "Free or affordable AI capabilities.",
+    "open-source": "Valuable open-source projects.",
+    "workflows": "Actionable workflows.",
+    "tutorials": "Actionable tutorials.",
+    "discoveries": "Novel discoveries with practical value.",
+    "news": "Generic AI news.",
+    "promotion": "Promotional content without practical value.",
+    "repetitive": "Repetitive announcements.",
+    "ads": "Irrelevant advertisements.",
+    "unsupported": "Unsupported claims.",
+}
+RULE_HELP = (
+    "Use /rules_set priorities PRESETS or /rules_set depriorities PRESETS.\n"
+    "Separate preset names with commas: " + ", ".join(RULE_PRESETS)
+)
 
 
 def clean_text(value, limit=200):
@@ -98,6 +117,7 @@ def home(control):
         [("Sources", "sources:0"), ("Add source", "joined:0")],
         [("Recent posts", "posts"), ("Health", "health")],
         [("Backfill", "backfill"), ("Jobs", "jobs")],
+        [("AI editorial", "ai")],
         [("Resume collection", "setting:resume")] if state.paused else [("Pause collection", "setting:pause")],
         [("Enable notifications", "setting:notify_on")] if not state.notifications else
         [("Disable notifications", "setting:notify_off")],
@@ -199,11 +219,107 @@ def backfill_help(channel_id="CHANNEL_ID"):
     )
 
 
+def editorial_page(control, action="ai"):
+    store = EditorialStore(control.db)
+    if action == "ai":
+        status = store.status()
+        body = ("AI editorial (fixture-only eligibility)\n"
+                f"Enabled: {'yes' if status['enabled'] else 'no'}\n"
+                f"Queued {status['queued']} · Running {status['running']} · Failed {status['failed']}\n"
+                f"Completed {status['completed']}\nProvider: {clean_text(status['provider_state'], 80)} · Rules v{status['rule_version']}\n\n"
+                "Telegram-derived data is not eligible until permission is established. This menu cannot create inputs or approve sources.")
+        return body, keyboard([
+            [("Enable" if not status['enabled'] else "Disable", f"editorial:toggle:{int(not status['enabled'])}")],
+            [("Usage", "editorial:usage"), ("Rules", "editorial:rules")],
+            [("Recent evaluations", "editorial:results")],
+            [("Failed jobs", "editorial:failed"), ("Menu", "home")],
+        ])
+    if action == "usage":
+        usage = store.usage_today()
+        status = store.status()
+        def metric(key):
+            value = usage.get(key, 0)
+            return min(value, 2**63 - 1) if type(value) is int and value >= 0 else 0
+        def cap(key):
+            value = metric(key)
+            return "Unlimited" if value == 0 else f"{value:,}"
+        provider_state = clean_text(status.get("provider_state", "unknown"), 60)
+        body = (
+            "AI usage today (UTC)\n"
+            f"Provider state: {provider_state}\n"
+            f"Calls: {metric('calls'):,} · Input tokens: {metric('input_tokens'):,}\n"
+            f"Output tokens: {metric('output_tokens'):,} · Cached input: {metric('cached_input_tokens'):,}\n"
+            f"Aggregate duration: {metric('duration_ms'):,} ms\n"
+            f"Processing budget: {cap('call_budget')} calls · {cap('token_budget')} tokens\n"
+            f"Filtered: {metric('filtered'):,}"
+        )
+        buttons = []
+        if store.limit_generation("codex") is not None:
+            buttons.append([("Resume Codex after verifying allowance reset", "editorial:resume_limit_confirm")])
+        buttons.append([("AI editorial", "ai"), ("Menu", "home")])
+        return body, keyboard(buttons)
+    if action == "rules":
+        rules = store.rules()
+        body = (f"Editorial rules · v{rules.version}\nPriorities: {clean_text(rules.priorities, 350) or '(empty)'}\n"
+                f"Depriorities: {clean_text(rules.depriorities, 350) or '(empty)'}\n\n"
+                f"{RULE_HELP}")
+        return body, keyboard([[('AI editorial', 'ai'), ('Menu', 'home')]])
+    if action == "results":
+        rows = store.results(3)
+        lines = [f"#{row['id']} · input {row['input_id']} · rules v{row['rule_version']} · {clean_text(row['provider'], 40)} · {row['duration_ms']} ms\n{clean_text(row['name'], 70)}" for row in rows]
+        for index, row in enumerate(rows):
+            evaluation = row.get("evaluation") or {}
+            lines[index] += (
+                f"\nRelevance {evaluation.get('relevance_score')} · Usefulness {evaluation.get('usefulness_score')}"
+                f" · Novelty {evaluation.get('novelty_score')}\n"
+                f"Category {clean_text(evaluation.get('category'), 30)} · Next {clean_text(evaluation.get('next_action'), 30)}"
+            )
+            for key in ("summary", "reasons", "claims"):
+                value = evaluation.get(key)
+                if value:
+                    if isinstance(value, (list, tuple)):
+                        value = " / ".join(clean_text(item, 90) for item in value[:3])
+                    lines[index] += f"\n{key.title()}: {clean_text(value, 140)}"
+        return "Recent evaluations\n\n" + ("\n\n".join(lines) or "No evaluations."), keyboard([[('AI editorial', 'ai'), ('Menu', 'home')]])
+    if action == "failed":
+        rows = store.failed_jobs(8)
+        buttons = []
+        lines = []
+        for row in rows:
+            lines.append(f"#{row['id']} · input {row['input_id']} · rules v{row['rule_version']} · attempts {row['attempts']}\n{clean_text(row['error'], 180)}")
+            buttons.append([(f"Retry #{row['id']}", f"editorial:retry:{row['id']}")])
+        return "Failed editorial jobs\n\n" + ("\n\n".join(lines) or "No failed jobs."), keyboard([*buttons, [('AI editorial', 'ai'), ('Menu', 'home')]])
+    raise ValueError
+
+
 def callback_view(control, data: str):
     parts = data.split(":")
     action = parts[0]
     if data == "home":
         return home(control)
+    if data == "ai":
+        return editorial_page(control)
+    if action == "editorial" and len(parts) == 2 and parts[1] in ("rules", "results", "failed", "usage"):
+        return editorial_page(control, parts[1])
+    if data == "editorial:resume_limit_confirm":
+        generation = EditorialStore(control.db).limit_generation("codex")
+        if generation is None:
+            raise ScoutError("Codex is not held for a usage limit.")
+        return ("Resume Codex after a usage limit hold? Verify the provider allowance has reset first.",
+                keyboard([[("Resume Codex", f"editorial:resume_limit:{generation}"), ("Cancel", "editorial:usage")]]))
+    if action == "editorial" and len(parts) == 3 and parts[1] == "resume_limit":
+        generation = 0 if parts[2] == "0" else positive(parts[2])
+        if not EditorialStore(control.db).resume_limit("codex", generation):
+            raise ScoutError("This limit hold has changed. Open Usage again.")
+        return editorial_page(control, "usage")
+    if action == "editorial" and len(parts) == 3 and parts[1] == "toggle" and parts[2] in ("0", "1"):
+        EditorialStore(control.db).set_enabled(parts[2] == "1")
+        return editorial_page(control)
+    if action == "editorial" and len(parts) == 3 and parts[1] == "retry":
+        job_id = positive(parts[2])
+        if not EditorialStore(control.db).retry(job_id):
+            raise ScoutError("This job is no longer failed.")
+        return editorial_page(control, "failed")
     if data in ("posts", "health", "jobs", "backfill"):
         return render_page(data, control)
     if action in ("joined", "sources") and len(parts) == 2:
@@ -257,6 +373,26 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
             body = f"Backfill #{job_id} {'queued' if created else 'already requested'}."
         except (ValueError, ScoutError) as error:
             body = str(error)
+        await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
+
+    @dp.message(Command("rules_set"))
+    async def rules_set_command(message: Message):
+        if not message.from_user or not allowed_message(message, message.from_user.id):
+            return
+        control.register_user(message.from_user.id)
+        parts = (message.text or "").split(maxsplit=2)
+        if len(parts) != 3 or parts[1] not in ("priorities", "depriorities"):
+            body = RULE_HELP
+        else:
+            try:
+                presets = tuple(dict.fromkeys(value.strip() for value in parts[2].split(",")))
+                criteria = " ".join(RULE_PRESETS[value] for value in presets)
+                version = EditorialStore(control.db).update_rule(parts[1], criteria)
+                body = f"Rule updated · v{version}."
+            except KeyError:
+                body = RULE_HELP
+            except ScoutError as error:
+                body = clean_text(error, 200)
         await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
 
     @dp.callback_query()

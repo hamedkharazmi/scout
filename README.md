@@ -66,7 +66,29 @@ The bot accepts 1–5,000 posts, with an inclusive `SINCE` and exclusive `UNTIL`
 
 Alerts start off globally and per source. Enable both to receive alerts for newly observed live posts, after opening the bot's private chat. Alerts contain a source label and link by default. **Include text in alerts** opts into excerpts. Opening **Recent posts** explicitly requests stored excerpts. Use those features only for sources you are permitted to display through the bot. History and recovery scans do not generate alerts. A delivery with an uncertain outcome is shown in Health and is not retried, to avoid sending a duplicate.
 
-## Verify the proof of concept
+## AI editorial filtering
+
+AI processing starts disabled. Use only independently authored synthetic fixtures for this milestone. Collected Telegram posts cannot enter the AI queue. [Content terms and provider tests](docs/editorial-provider.md)
+
+```sh
+uv run --no-project scout ai add-fixture fixture.txt --synthetic
+uv run --no-project scout ai enable
+uv run --no-project scout ai worker --provider mock --once
+uv run --no-project scout ai results
+uv run --no-project scout ai attempts
+```
+
+Use `scout ai status`, `scout ai failed`, and `scout ai retry JOB_ID` to manage the queue. The optional bot's **AI editorial** menu shows results, scores, suggested follow-up, rules, and failed jobs. It can pause intake by the worker and retry a failed job. To edit the priorities from the bot, send a preset list such as `/rules_set priorities tools, workflows, tutorials`. The menu lists the available presets. Use `scout ai set-rule priorities "Your local criteria" --independent` for independently authored local criteria. Each edit creates a version for new jobs.
+
+To use Codex, install the verified Codex CLI 0.177.0 and bubblewrap on Linux or WSL. Sign in with your existing ChatGPT account, then run `scout ai worker --provider codex --once`. Omit `--once` for continuous processing. The default is up to five posts with a 20-second fill window and one concurrent provider call. Use `--batch-size 1` to disable batching. Scout installs no paid API client. [Codex setup and limits](docs/editorial-provider.md#codex-cli)
+
+Use `scout ai usage`, `scout ai calls`, or the bot's **AI editorial → Usage** view to inspect provider calls, tokens and duration. Set daily UTC budgets with `scout ai budget --calls 10 --tokens 150000`. Each cap defaults to unlimited and zero removes it. The call cap is checked before a new call. The token threshold uses reported input plus output, so the last call can take usage past it. The worker uses one outstanding call while a token cap is set.
+
+Scout strips surrounding whitespace to deduplicate exact text, rejects empty fixtures, and applies only exclusions you explicitly configure. Use `scout ai exclusions --literal 'example phrase'` to replace the exclusion list or `scout ai exclusions --clear` to clear it. Matches are case-insensitive substrings. Pending fixtures are checked before evaluation.
+
+If Codex reports an account limit, jobs stay queued. Once the allowance resets, release the hold with `scout ai resume-limit` or the confirmation in the bot's Usage view. For expired sign-in, renew the CLI's credential cache outside the sandbox and use **Failed jobs → Retry** or `scout ai retry JOB_ID`. [Authentication recovery](docs/editorial-provider.md#authentication-and-limits)
+
+## Verify Scout
 
 Run the automated suite with `uv run --no-project python -m unittest discover -s tests -v`. It uses synthetic Telegram objects, simulated Bot API calls, and temporary databases. For a live collector test on your own channel, follow [the test procedure](docs/telegram-collection.md#live-test-procedure).
 

@@ -6,6 +6,7 @@
 *.key
 *.pfx
 *.p12
+auth.json
 /secrets/
 /.aws/
 
@@ -19,6 +20,7 @@
 *.sqlite3-*
 *.sqlite3.lock
 scout.bot.lock
+scout.ai.lock
 *.session
 *.session-*
 *.session.*

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .control import CONTROL_SCHEMA, Control, transaction
+from .editorial_store import EDITORIAL_SCHEMA, EditorialStore
 from .local import prepare_database
 
 
@@ -90,7 +91,7 @@ class Store:
         self.db = connection
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.executescript(SCHEMA + CONTROL_SCHEMA)
+        self.db.executescript(SCHEMA + CONTROL_SCHEMA + EDITORIAL_SCHEMA)
         with transaction(self.db):
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(telegram_sources)")}
             for column in ("removed", "notifications"):
@@ -103,6 +104,8 @@ class Store:
             if "retry_canceled" not in columns:
                 self.db.execute("ALTER TABLE telegram_notifications ADD COLUMN retry_canceled INTEGER NOT NULL DEFAULT 0")
         self.control = Control(self.db)
+        self.editorial = EditorialStore(self.db)
+        self.editorial.initialize_rules()
 
     def sources(self, *, counts=False) -> list[Source]:
         query = """
