@@ -119,7 +119,7 @@ def home(control):
         [("Sources", "sources:0"), ("Add source", "joined:0")],
         [("Recent posts", "posts"), ("Health", "health")],
         [("Backfill", "backfill"), ("Jobs", "jobs")],
-        [("AI editorial", "ai")],
+        [("AI editorial", "ai"), ("Submit candidate", "candidate_help")],
         [("Investigations", "investigations")],
         [("Resume collection", "setting:resume")] if state.paused else [("Pause collection", "setting:pause")],
         [("Enable notifications", "setting:notify_on")] if not state.notifications else
@@ -264,6 +264,13 @@ def investigation_page(control, action="home"):
                  f"Candidate's source: {clean_text(report.get('original_source'), 300) or 'Unconfirmed'}",
                  f"Verified: {clean_text(report.get('verified_at'), 40)} · Document review",
                  f"Next: {clean_text(report.get('next_action'), 150)}"]
+        if any(claim.get("check") == "reproducibility" and claim.get("status") in {"partially_supported", "unverified"}
+               for claim in report.get("claims", [])):
+            lines.append("Hands-on validation needed for unresolved reproducibility claims.")
+        job = store.job(job_id)
+        selection = report.get("editorial", {}).get("reasons", [])
+        if selection:
+            lines.insert(2, "Why selected · " + clean_text(selection[0], 210))
         recent = report.get("decisions", [])
         if recent:
             lines.append(f"Latest operator decision: {clean_text(recent[0]['action'], 50)}")
@@ -273,9 +280,10 @@ def investigation_page(control, action="home"):
         for start in range(1, len(report.get("claims", [])) + 1, 3):
             buttons.insert(-1, [(f"Claim {index}", f"investigation:claim:{job_id}:{index}")
                                for index in range(start, min(start + 3, len(report["claims"]) + 1))])
-        job = store.job(job_id)
         if job and job.get("state") == "done":
             buttons.insert(0, [("Investigate deeper", f"investigation:deeper:{job_id}"), ("Research details", f"investigation:progress:{job_id}")])
+            if job.get("editorial_id"):
+                buttons.insert(-1, [("Editorial assessment", f"candidate:{job['editorial_id']}")])
         return "\n".join(lines), keyboard(buttons)
     if action.startswith("progress:"):
         job_id = positive(action.split(":", 1)[1])
@@ -299,6 +307,9 @@ def investigation_page(control, action="home"):
         report = store.report(job_id)
         if report:
             lines.extend(f"Unresolved · {clean_text(question, 140)}" for question in report.get("questions", [])[:6])
+            tavily = report.get("research_usage", {}).get("tavily")
+            if tavily is not None:
+                lines.append(f"Tavily requests {tavily['requests']} · Reported credits {tavily['reported_credits']} · Reserved {tavily['reserved_credits']}")
         lines.append(f"To approve a permitted URL for follow-up, use /investigation_url {job_id} public HTTPS_URL.")
         button = ("Report", f"investigation:report:{job_id}") if report else ("Refresh", f"investigation:progress:{job_id}")
         return "\n".join(lines), keyboard([[button], [("Investigations", "investigations")]])
@@ -324,6 +335,34 @@ def investigation_page(control, action="home"):
                              f"{url}\n{clean_text(evidence.get('excerpt'), 90)}")
         return "\n".join(lines), keyboard([[("Report", f"investigation:report:{job_id}")]])
     raise ValueError
+
+
+CANDIDATE_HELP = ("Author your own description and permitted URLs outside Telegram. Stage the candidate locally with "
+                  "scout ai stage-candidate FILE --independent, then send /submit_candidate DRAFT_ID. "
+                  "Use /candidate EDITORIAL_ID to review the result.")
+
+
+def candidate_page(control, job_id):
+    item = EditorialStore(control.db).candidate_review(job_id)
+    evaluation = item["evaluation"]
+    lines = [f"Candidate #{job_id} · {clean_text(item['name'], 100)}", f"{item['state'].title()} · Rules v{item['rule_version']}"]
+    if evaluation:
+        lines.extend([clean_text(evaluation.get("summary"), 350),
+                      f"Relevance {evaluation['relevance_score']} · Usefulness {evaluation['usefulness_score']} · {evaluation['next_action']}",
+                      *("• " + clean_text(reason, 160) for reason in evaluation.get("reasons", [])[:3])])
+    elif item["error"]:
+        lines.append(clean_text(item["error"], 100))
+    if item["decision"]:
+        lines.append(f"Latest decision · {item['decision']}")
+    investigation = control.db.execute("SELECT id, state FROM investigation_jobs WHERE editorial_id = ? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+    buttons = []
+    if investigation:
+        view = "report" if investigation["state"] == "done" else "progress"
+        buttons.append([("Investigation", f"investigation:{view}:{investigation['id']}")])
+    elif item["state"] == "done":
+        lines.append(f"Use /investigate {job_id} to request a review of the evidence.")
+    lines.append(f"Use /candidate_feedback {job_id} approve|reject|hands_on [feedback] to record your decision.")
+    return "\n".join(lines), keyboard([*buttons, [("AI editorial", "ai"), ("Menu", "home")]])
 
 
 def editorial_page(control, action="ai"):
@@ -406,6 +445,10 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         return home(control)
     if data == "ai":
         return editorial_page(control)
+    if data == "candidate_help":
+        return CANDIDATE_HELP, keyboard([[('Menu', 'home')]])
+    if data.startswith("candidate:"):
+        return candidate_page(control, positive(data.split(":", 1)[1]))
     if data == "investigations":
         return investigation_page(control)
     if action == "investigation" and len(parts) == 3 and parts[1] == "toggle" and parts[2] in ("0", "1"):
@@ -531,6 +574,30 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
         except ScoutError as error:
             body = clean_text(error, 300)
         await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
+
+    @dp.message(Command("submit_candidate", "candidate", "candidate_feedback"))
+    async def candidate_command(message: Message):
+        if not message.from_user or not allowed_message(message, message.from_user.id):
+            return
+        control.register_user(message.from_user.id)
+        parts = (message.text or "").split(maxsplit=3)
+        command = parts[0].split("@", 1)[0] if parts else ""
+        buttons = None
+        try:
+            store = EditorialStore(control.db)
+            if command == "/submit_candidate" and len(parts) == 2 and not message.forward_origin:
+                candidate_id, _ = store.submit_candidate(positive(parts[1]), message.from_user.id)
+                body, buttons = candidate_page(control, candidate_id)
+            elif command == "/candidate" and len(parts) == 2:
+                body, buttons = candidate_page(control, positive(parts[1]))
+            elif command == "/candidate_feedback" and len(parts) >= 3:
+                store.review_candidate(positive(parts[1]), message.from_user.id, parts[2], parts[3] if len(parts) == 4 else None)
+                body = "Candidate decision saved."
+            else:
+                body = CANDIDATE_HELP
+        except (ScoutError, ValueError) as error:
+            body = clean_text(error, 300) if isinstance(error, ScoutError) else CANDIDATE_HELP
+        await message.answer(body, reply_markup=buttons, link_preview_options=NO_PREVIEW, protect_content=True)
 
     @dp.message(Command("investigation_feedback"))
     async def investigation_feedback_command(message: Message):

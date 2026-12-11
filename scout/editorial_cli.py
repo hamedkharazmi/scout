@@ -10,6 +10,7 @@ from .editorial_worker import run_worker
 from .local import ScoutError, exclusive_use
 from .providers import MAX_INPUT, MockProvider
 from .store import open_store
+from .investigation_cli import read_json
 
 
 def add_parser(commands, positive_int):
@@ -29,6 +30,9 @@ def add_parser(commands, positive_int):
     enqueue = actions.add_parser("add-fixture", help="queue a local synthetic fixture authored outside Telegram")
     enqueue.add_argument("file", type=Path)
     enqueue.add_argument("--synthetic", required=True, action="store_true", help="confirm independent synthetic provenance")
+    draft = actions.add_parser("stage-candidate", help="stage a local candidate for private bot submission")
+    draft.add_argument("file", type=Path)
+    draft.add_argument("--independent", required=True, action="store_true", help="attest to independent authorship and permitted links")
     retry = actions.add_parser("retry", help="retry a failed job")
     retry.add_argument("job_id", type=positive_int)
     rules = actions.add_parser("set-rule", help="create a new editorial rule version")
@@ -66,6 +70,9 @@ def run_command(args, data_dir, db_path, run_with_signals):
         if action in ("enable", "disable"):
             editorial.set_enabled(action == "enable")
             print(f"AI processing {action}d for independent synthetic fixtures.")
+        elif action == "stage-candidate":
+            draft_id = editorial.stage_candidate(read_json(args.file, 32_000))
+            print(f"Draft #{draft_id}. Use /submit_candidate {draft_id} in the private bot.")
         elif action == "add-fixture":
             with args.file.open("rb") as source:
                 data = source.read(MAX_INPUT * 4 + 1)

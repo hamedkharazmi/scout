@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from .control import transaction
 from .local import ScoutError
 from .providers import DEFAULT_RULES, MAX_INPUT, MAX_RULE, EvaluationInput, ProviderError, ProviderResult, Rules, Usage
+from .research import read_candidate
 
 MAX_ATTEMPTS = 3
 MAX_BATCH_BYTES = 48_000
@@ -85,6 +86,24 @@ CREATE TABLE IF NOT EXISTS editorial_provider_holds (
     job_id INTEGER NOT NULL REFERENCES editorial_jobs(id),
     generation INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS candidate_drafts (
+    id INTEGER PRIMARY KEY,
+    digest TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    submitted_by INTEGER,
+    submitted_at REAL,
+    job_id INTEGER REFERENCES editorial_jobs(id)
+);
+CREATE TABLE IF NOT EXISTS candidate_review (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES editorial_jobs(id),
+    user_id INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('approve', 'reject', 'hands_on')),
+    feedback TEXT,
+    decided_at REAL NOT NULL
+);
 """
 
 
@@ -160,20 +179,70 @@ class EditorialStore:
             raise ScoutError(f"Provide a plain-text fixture with 1–{MAX_INPUT} characters.")
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         with transaction(self.db):
-            self.db.execute("""
+            return self._admit_fixture(name, text, digest)
+
+    def _admit_fixture(self, name, text, digest):
+        self.db.execute("""
                 INSERT INTO editorial_inputs (digest, name, text, provenance) VALUES (?, ?, ?, 'independent_fixture')
                 ON CONFLICT (digest) DO NOTHING
             """, (digest, name[:120], text))
-            input_id = self.db.execute("SELECT id FROM editorial_inputs WHERE digest = ?", (digest,)).fetchone()[0]
-            version = self.rules().version
-            created = self.db.execute("""
+        input_id = self.db.execute("SELECT id FROM editorial_inputs WHERE digest = ?", (digest,)).fetchone()[0]
+        version = self.rules().version
+        created = self.db.execute("""
                 INSERT INTO editorial_jobs (input_id, rule_version, enqueued_at) VALUES (?, ?, ?)
                 ON CONFLICT (input_id, rule_version) DO NOTHING
             """, (input_id, version, time.time())).rowcount
-            job_id = self.db.execute("""
+        job_id = self.db.execute("""
                 SELECT id FROM editorial_jobs WHERE input_id = ? AND rule_version = ?
             """, (input_id, version)).fetchone()[0]
-            return job_id, bool(created)
+        return job_id, bool(created)
+
+    def stage_candidate(self, payload):
+        candidate = read_candidate(payload)
+        text = json.dumps(asdict(candidate), ensure_ascii=False, sort_keys=True)
+        if len(text) > MAX_INPUT:
+            raise ScoutError("The candidate exceeds the editorial input limit.")
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        with transaction(self.db):
+            self.db.execute("INSERT OR IGNORE INTO candidate_drafts (digest, name, text, created_at) VALUES (?, ?, ?, ?)",
+                            (digest, candidate.name, text, time.time()))
+            return self.db.execute("SELECT id FROM candidate_drafts WHERE digest = ?", (digest,)).fetchone()[0]
+
+    def submit_candidate(self, draft_id, user_id):
+        with transaction(self.db):
+            row = self.db.execute("SELECT * FROM candidate_drafts WHERE id = ?", (draft_id,)).fetchone()
+            if not row:
+                raise ScoutError("Stage an independently authored draft locally, then submit its ID here.")
+            if row["job_id"] is not None:
+                return row["job_id"], False
+            job, created = self._admit_fixture(row["name"], row["text"], row["digest"])
+            self.db.execute("UPDATE candidate_drafts SET submitted_by = ?, submitted_at = ?, job_id = ? WHERE id = ?",
+                            (user_id, time.time(), job, draft_id))
+            return job, created
+
+    def candidate_review(self, job_id):
+        row = self.db.execute("""SELECT j.id, j.state, j.rule_version, j.error, i.name, i.text, r.evaluation
+            FROM editorial_jobs j JOIN editorial_inputs i ON i.id = j.input_id
+            LEFT JOIN editorial_results r ON r.job_id = j.id WHERE j.id = ?""", (job_id,)).fetchone()
+        if row is None:
+            raise ScoutError("This editorial candidate is unavailable.")
+        data = dict(row)
+        data["evaluation"] = json.loads(data["evaluation"]) if data["evaluation"] else {}
+        recent = self.db.execute("SELECT action FROM candidate_review WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+        data["decision"] = recent[0] if recent else None
+        return data
+
+    def review_candidate(self, job_id, user_id, action, feedback=None):
+        if (not 0 < user_id < 2**63 or action not in {"approve", "reject", "hands_on"}
+                or (feedback is not None and (len(feedback) > 500 or "\x00" in feedback))):
+            raise ScoutError("Choose approve, reject, or hands_on and optional feedback up to 500 characters.")
+        with transaction(self.db):
+            self.candidate_review(job_id)
+            previous = self.db.execute("""SELECT action, feedback FROM candidate_review WHERE job_id = ? AND user_id = ?
+                ORDER BY id DESC LIMIT 1""", (job_id, user_id)).fetchone()
+            if not previous or tuple(previous) != (action, feedback):
+                self.db.execute("INSERT INTO candidate_review (job_id, user_id, action, feedback, decided_at) VALUES (?, ?, ?, ?, ?)",
+                                (job_id, user_id, action, feedback, time.time()))
 
     def status(self) -> dict:
         data = dict(self.db.execute("""

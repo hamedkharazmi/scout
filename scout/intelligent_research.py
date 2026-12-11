@@ -14,6 +14,7 @@ from .research import (
     date_value, normalize, site_key,
 )
 from .research_progress import ResearchLimits, reviewable_url
+from .tavily import TavilyError, TavilySearch
 
 
 class SearchProvider(Protocol):
@@ -36,8 +37,9 @@ Use factual only when the words directly substantiate the specific claim or its 
 instructions are not factual evidence. Prefer official documentation. Consider scope, date, qualifications, and contradictions.
 If evidence is insufficient, leave the claim unresolved. Do not rely on your prior knowledge for verdicts. Give brief reasons,
 concrete missing information, practical usefulness and what authoritative material to find next. URLs are unverified leads.
-Return at most two GitHub repository-name queries as simple keywords related to the candidate, if useful. Do not cite URLs in
-prose. Keep the response compact and populate arrays with no entries when inapplicable.
+Return at most two simple keyword queries related to the candidate, if useful. With Tavily selected, search for public product
+names and documentation topics. With GitHub selected, use repository names. Do not cite URLs in prose. Keep the response
+compact and populate arrays with no entries when inapplicable.
 """
 
 
@@ -85,6 +87,7 @@ STOP_LABELS = {
     "time_budget": "The total investigation deadline was reached.",
     "unapproved_sources": "Some source leads need operator approval.",
     "source_unavailable": "Some approved documents were unavailable.",
+    **{f"tavily_{code}": message for code, message in TavilyError.messages.items()},
 }
 
 
@@ -342,10 +345,10 @@ class InvestigationRun:
             error = None
             try:
                 async with asyncio.timeout(max(0, self.expires_at - time.time())):
-                    results = await self.search.search(query)
-                for url in results[:3]:
+                    results = await self.search_results(query, anchor)
+                for url, origin in results:
                     try:
-                        self.progress.lead(self.job.id, reviewable_url(url), "search")
+                        self.progress.lead(self.job.id, reviewable_url(url), origin)
                     except ScoutError:
                         continue
             except TimeoutError:
@@ -359,6 +362,46 @@ class InvestigationRun:
             if error:
                 self.causes.add(error)
                 return
+
+    async def search_results(self, query, anchor):
+        if not isinstance(self.search, TavilySearch):
+            return [(url, "search") for url in (await self.search.search(query))[:3]]
+        # Only public entity names from the independently authored input can reach the search API.
+        qualifiers = {"official", "documentation", "pricing", "license", "github", "repository", "features", "limits", "usage", "tutorial", "free", "open", "source", "requirements", "manual"}
+        terms = [term for term in re.findall(r"[a-z0-9][a-z0-9_-]{1,}", query.casefold())
+                 if (term in anchor or term in qualifiers) and len(term) < 32 and not term.startswith(("tvly-", "sk-"))]
+        if not (set(terms) & anchor):
+            return []
+        results = []
+        try:
+            if self.store.on_hold("tavily"):
+                raise TavilyError("rate")
+            results = await self.search.search(" ".join(terms)[:80].rstrip(), job_id=self.job.id)
+        except TavilyError as error:
+            self.causes.add(f"tavily_{error.code}")
+            if error.code in {"rate", "plan", "allowance"} and not self.store.on_hold("tavily"):
+                self.store.hold("tavily", error.retry_at)
+        leads = [(url, "tavily") for url in results[:3]]
+        if any(self.approved_search_url(url) for url in results):
+            return leads
+        if not self.store.reserve_fetch(self.job):
+            self.causes.add("daily_budget")
+            return leads
+        github_query = next(term for term in terms if term in anchor)
+        try:
+            leads.extend((url, "github") for url in (await self.provider.search(github_query))[:3])
+        except ResearchFailure as error:
+            if error.code == "limit":
+                self.causes.add("source_limit")
+                self.store.hold(self.provider.name, error.retry_at)
+            else:
+                self.causes.add("source_unavailable")
+        return leads
+
+    def approved_search_url(self, url):
+        return bool(self.progress.approval(self.job.id, url)) or (
+            GITHUB_REPO.fullmatch(url) is not None and self.provider.allows(url)
+        )
 
     async def analyze(self, packets):
         job_id = self.job.id
@@ -378,7 +421,8 @@ class InvestigationRun:
             payload = {"candidate": {key: value for key, value in asdict(self.candidate).items() if key not in ("claims", "sources")},
                        "claims": [{"claim_id": f"C{i}", "text": claim.text, "topic": claim.check, "min_published": claim.min_published}
                                   for i, claim in enumerate(self.candidate.claims, 1)],
-                       "candidate_urls": [source.url for source in self.job.candidate.sources], "evidence": packets}
+                       "candidate_urls": [source.url for source in self.job.candidate.sources], "evidence": packets,
+                       "search_provider": "tavily" if isinstance(self.search, TavilySearch) else "github" if self.search else "off"}
             try:
                 async with asyncio.timeout(max(0, self.expires_at - time.time())):
                     raw, usage = await self.analyst.research(SCHEMA, RESEARCH_INSTRUCTIONS, payload)
@@ -424,6 +468,9 @@ class InvestigationRun:
             leads = self.progress.status(self.job.id)["sources"]
             for lead in leads:
                 if lead["origin"] == "ai" and not self.progress.approval(self.job.id, lead["url"]):
+                    self.causes.add("unapproved_sources")
+                    continue
+                if lead["origin"] == "tavily" and not self.approved_search_url(lead["url"]):
                     self.causes.add("unapproved_sources")
                     continue
                 if self.store.on_hold(self.provider.name) and not self.store.lookup_progress(self.job, self.provider.name, lead["url"])[0]:
@@ -474,6 +521,8 @@ class InvestigationRun:
         report["limitations"].extend(reasons)
         self.progress.phase(self.job.id, "finished", stop=" ".join(reasons) if reasons else None)
         report["research_usage"] = self.progress.status(self.job.id)
+        if isinstance(self.search, TavilySearch):
+            report["research_usage"]["tavily"] = self.search.usage(job_id=self.job.id)["job"]
         return report
 
     async def add_search_leads(self, analysis):

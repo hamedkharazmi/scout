@@ -10,6 +10,7 @@ from .local import ScoutError, exclusive_use
 from .research import read_candidate
 from .research_progress import ResearchLimits
 from .store import open_store
+from .tavily import DAY_LIMIT, MONTH_LIMIT, TavilySearch
 
 
 def add_parser(commands, positive_int):
@@ -17,6 +18,10 @@ def add_parser(commands, positive_int):
     actions = research.add_subparsers(dest="research_action", required=True)
     for name in ("status", "enable", "disable"):
         actions.add_parser(name)
+    for name in ("tavily-check", "tavily-usage"):
+        options = actions.add_parser(name)
+        options.add_argument("--tavily-day", type=int, default=DAY_LIMIT)
+        options.add_argument("--tavily-month", type=int, default=MONTH_LIMIT)
     config = actions.add_parser("configure", help="set editorial thresholds, budgets, depth, or cache TTL")
     config.add_argument("--auto", choices=("on", "off"))
     for name in ("relevance", "usefulness", "depth", "max-depth", "call-budget", "request-budget", "ttl-seconds"):
@@ -42,7 +47,9 @@ def add_parser(commands, positive_int):
     worker.add_argument("--catalog", type=Path, help="operator-reviewed public sources and claim match rules")
     worker.add_argument("--timeout", type=positive_int, default=55)
     worker.add_argument("--analysis", choices=("off", "codex"), default="off")
-    worker.add_argument("--search", choices=("off", "github"), default="off")
+    worker.add_argument("--search", choices=("off", "github", "tavily"), default="off")
+    worker.add_argument("--tavily-day", type=int, default=DAY_LIMIT)
+    worker.add_argument("--tavily-month", type=int, default=MONTH_LIMIT)
     for name, default in vars(ResearchLimits()).items():
         worker.add_argument(f"--max-{name.replace('_', '-')}", type=int, default=default)
     worker.add_argument("--once", action="store_true")
@@ -68,14 +75,23 @@ def run_command(args, data_dir, db_path, run_with_signals):
             raise ScoutError("Select an analysis provider to use planned repository search.")
         with exclusive_use(data_dir / "scout.research.lock") as lock, open_store(db_path) as store:
             analyst = CodexProvider(args.timeout, worker_lock=lock, data_dir=data_dir) if args.analysis == "codex" else None
+            search = TavilySearch(store.db, args.tavily_day, args.tavily_month) if args.search == "tavily" else (
+                provider if args.search == "github" else None)
             asyncio.run(run_with_signals(run_investigations(
                 store.investigation, provider, timeout=args.timeout, once=args.once,
-                analyst=analyst, search=provider if args.search == "github" else None, limits=limits,
+                analyst=analyst, search=search, limits=limits,
             )))
         return
     with open_store(db_path) as store:
         research = store.investigation
-        if action in ("enable", "disable"):
+        if action in ("tavily-check", "tavily-usage"):
+            provider = TavilySearch(store.db, args.tavily_day, args.tavily_month)
+            if action == "tavily-check":
+                with exclusive_use(data_dir / "scout.research.lock"):
+                    urls = asyncio.run(provider.search("Python TaskGroup official documentation", fresh=True))
+                    print(f"Authenticated Tavily basic search returned {len(urls)} usable URL(s).")
+            print(json.dumps(provider.usage(), indent=2))
+        elif action in ("enable", "disable"):
             research.set_enabled(action == "enable")
             print(f"Research {action}d.")
         elif action == "configure":

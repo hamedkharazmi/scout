@@ -8,6 +8,7 @@ from .control import transaction
 from .local import ScoutError
 from .research import Candidate, MAX_DEPTH, ResearchDocument, Source, editorial_candidate, read_candidate
 from .research_progress import RESEARCH_PROGRESS_SCHEMA, ResearchProgress, reviewable_url
+from .tavily import TAVILY_SCHEMA
 
 MAX_ATTEMPTS = 3
 
@@ -110,7 +111,7 @@ CREATE TABLE IF NOT EXISTS investigation_decisions (
     feedback TEXT,
     decided_at REAL NOT NULL
 );
-""" + RESEARCH_PROGRESS_SCHEMA
+""" + RESEARCH_PROGRESS_SCHEMA + TAVILY_SCHEMA
 
 
 @dataclass(frozen=True)
@@ -182,10 +183,14 @@ class InvestigationStore:
         return dict(row) if row else None
 
     def report(self, job_id: int) -> dict | None:
-        row = self.db.execute("SELECT report FROM investigation_reports WHERE job_id = ?", (job_id,)).fetchone()
+        row = self.db.execute("""SELECT r.report, er.evaluation AS editorial FROM investigation_reports r
+            JOIN investigation_jobs j ON j.id = r.job_id LEFT JOIN editorial_results er ON er.job_id = j.editorial_id
+            WHERE r.job_id = ?""", (job_id,)).fetchone()
         if not row:
             return None
         report = json.loads(row[0])
+        if row["editorial"]:
+            report["editorial"] = json.loads(row["editorial"])
         report["decisions"] = [dict(row) for row in self.db.execute("""
             SELECT action, feedback, decided_at FROM investigation_decisions WHERE job_id = ? ORDER BY id DESC LIMIT 5
         """, (job_id,))]

@@ -68,7 +68,7 @@ Alerts start off globally and per source. Enable both to receive alerts for newl
 
 ## AI editorial filtering
 
-AI processing starts disabled. Use only independently authored synthetic fixtures for this milestone. Collected Telegram posts cannot enter the AI queue. [Content terms and provider tests](docs/editorial-provider.md)
+AI processing starts disabled. It accepts independent test fixtures and locally authored candidate drafts. For a draft, prepare a JSON description and permitted source URLs outside Telegram and run `scout ai stage-candidate FILE --independent`. In the private bot, send `/submit_candidate DRAFT_ID`. The bot submits the draft by ID. [Candidate format and private review](docs/phase42-pilot.md)
 
 ```sh
 uv run --no-project scout ai add-fixture fixture.txt --synthetic
@@ -103,6 +103,8 @@ uv run --no-project scout research report INVESTIGATION_ID
 Omit `--once` to process jobs continuously. Use `scout research status` for queue and usage counts. The private bot's **Investigations** menu shows pending jobs, reports with claim-level evidence, and failed jobs. It also supports decisions, deeper research, and `/investigation_feedback JOB_ID approve|reject|hands_on [TEXT]`. Decisions are recorded for review. Marking a job for hands-on testing does not start a test.
 
 The public provider retrieves allowlisted HTTPS documents and documented GitHub repository metadata. Enable `scout research worker --analysis codex` to plan research and analyze evidence for unfamiliar claims. Add `--search github` to discover repositories through GitHub's public API. In the private bot, **Research details** shows sources, unresolved claims and usage. `/investigation_url JOB_ID public HTTPS_URL` approves a permitted exact destination and queues a follow-up. Source attribution and validated evidence determine the verdict. Telegram posts stay outside the investigation pipeline. [Controls, budgets and benchmarks](docs/intelligent-research.md)
+
+Tavily is available as an optional `--search tavily` adapter. Use a private key file outside the repository, a free Researcher plan, and disable pay-as-you-go in the Tavily dashboard. `scout research tavily-check` runs one metered verification search after checking the account. Scout also supports `tavily-usage`, local daily and monthly caps, and URL-first and GitHub fallback. [Tavily setup and pilot](docs/phase42-pilot.md)
 
 ## Verify Scout
 

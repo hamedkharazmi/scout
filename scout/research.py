@@ -200,7 +200,9 @@ def editorial_candidate(name: str, text: str, evaluation: dict) -> Candidate:
         except (ValueError, ScoutError):
             pass
         else:
-            return Candidate(parsed.name, parsed.summary, parsed.claims, parsed.entities, parsed.sources,
+            extracted = tuple(Claim(value[:480], claim_topic(value)) for value in evaluation.get("claims", [])[:8]
+                              if isinstance(value, str) and value.strip())
+            return Candidate(parsed.name, parsed.summary, parsed.claims or extracted, parsed.entities, parsed.sources,
                              evaluation.get("usefulness_score"))
     name = name.replace("\x00", "").strip() or "Synthetic fixture"
     summary = (evaluation.get("summary") or name).replace("\x00", "").strip() or name

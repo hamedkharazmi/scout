@@ -1,15 +1,12 @@
 """Bounded research orchestration with no webpage-directed actions."""
 
 import asyncio
-import json
-import os
 import re
-import sys
 import time
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from .local import ScoutError
+from .research_transport import public_request
 from .intelligent_research import InvestigationRun
 from .public_research import DEFAULT_ALLOWED_HOSTS, PublicFetcher
 from .research import (
@@ -72,35 +69,9 @@ class PublicResearchProvider:
         return data["results"] if data else []
 
     async def _public_request(self, value: str, hosts: list[str], operation="document"):
-        child = Path(__file__).with_name("public_research_child.py")
-        env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", str(child), env=env, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
-            async with asyncio.timeout(12):
-                result, _ = await proc.communicate(json.dumps((value, hosts, operation)).encode())
-        except (TimeoutError, asyncio.CancelledError) as error:
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            await proc.wait()
-            if isinstance(error, asyncio.CancelledError):
-                raise
-            raise ResearchFailure("timeout") from None
-        if proc.returncode:
-            raise ResearchFailure("network")
-        try:
-            data = json.loads(result)
-            if not isinstance(data, dict):
-                raise ValueError
-            if "error" not in data:
-                return data
-        except (ValueError, KeyError, TypeError):
-            raise ResearchFailure("invalid_evidence") from None
+        data = await public_request(value, hosts, operation)
+        if "error" not in data:
+            return data
         if data["error"] == "rate_limited":
             raise ResearchFailure("limit", data.get("retry_at"))
         if data["error"] == "fetch_failed":

@@ -1,0 +1,525 @@
+[
+  {
+    "id": "P01",
+    "candidate": {
+      "name": "llama.cpp constrained output",
+      "summary": "Try generating a compact JSON record with a grammar before the result enters a parser. Check whether the grammar constrains output syntax and whether acceptable syntax guarantees correct values.",
+      "entities": [
+        "llama.cpp"
+      ],
+      "claims": [
+        {
+          "text": "llama.cpp supports constraining output with a GBNF grammar.",
+          "check": "features"
+        },
+        {
+          "text": "A grammar guarantees the generated field values are factually correct.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/ggml-org/llama.cpp",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/grammars/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P02",
+    "candidate": {
+      "name": "Auto-label document redaction with Presidio",
+      "summary": "Use local entity recognition to shortlist names and contact details for human review before sharing test paperwork. Check the feature and whether every organization-specific identifier can be found without a custom recognizer.",
+      "entities": [
+        "presidio"
+      ],
+      "claims": [
+        {
+          "text": "Presidio provides entity detection and anonymization components.",
+          "check": "features"
+        },
+        {
+          "text": "Presidio redacts every company-specific identifier without custom rules.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/microsoft/presidio",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/microsoft/presidio/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P03",
+    "candidate": {
+      "name": "MarkItDown for a local document search workflow",
+      "summary": "Convert a small collection of office documents to Markdown before comparing chunks for retrieval. Confirm supported document families and separate simple conversion from perfect table fidelity.",
+      "entities": [
+        "markitdown"
+      ],
+      "claims": [
+        {
+          "text": "MarkItDown converts common office formats into Markdown.",
+          "check": "features"
+        },
+        {
+          "text": "It preserves all spreadsheet layouts and formulas exactly in Markdown.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/microsoft/markitdown",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/microsoft/markitdown/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P04",
+    "candidate": {
+      "name": "Silero for trimming pauses before transcription",
+      "summary": "Run a speech activity detector before sending long recordings to a transcription model. Check license availability and whether local inference works without a hosted service.",
+      "entities": [
+        "silero-vad"
+      ],
+      "claims": [
+        {
+          "text": "The upstream Silero VAD repository uses the MIT license.",
+          "check": "license"
+        },
+        {
+          "text": "Silero VAD can run as a local speech activity detector.",
+          "check": "features"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/snakers4/silero-vad",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/snakers4/silero-vad/master/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P05",
+    "candidate": {
+      "name": "Chroma local persistence for a personal retrieval index",
+      "summary": "Try a persistent local index for a small collection of notes to reduce setup overhead. Check the local option and avoid assuming it provides managed multi-tenant isolation.",
+      "entities": [
+        "chroma"
+      ],
+      "claims": [
+        {
+          "text": "Chroma offers an open-source embedding database.",
+          "check": "existence"
+        },
+        {
+          "text": "Chroma provides a local persistence mode.",
+          "check": "features"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/chroma-core/chroma",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/chroma-core/chroma/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P06",
+    "candidate": {
+      "name": "SafeTensors for exchanging model weights",
+      "summary": "Test whether switching hobby model artifacts to SafeTensors removes the pickle deserialization dependency. Keep a separate review for tainted weights and compatibility.",
+      "entities": [
+        "safetensors"
+      ],
+      "claims": [
+        {
+          "text": "SafeTensors is a tensor storage format designed as an alternative to pickle.",
+          "check": "features"
+        },
+        {
+          "text": "Using SafeTensors verifies that downloaded model weights are trustworthy.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/huggingface/safetensors",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/huggingface/safetensors/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P07",
+    "candidate": {
+      "name": "Browser inference at zero hosted inference cost",
+      "summary": "Prototype a short text classifier that runs in the browser for offline demos after model assets are available. Check runtime support, hardware limits and how the initial model download is handled.",
+      "entities": [
+        "transformers.js"
+      ],
+      "claims": [
+        {
+          "text": "Transformers.js supports running models directly in the browser.",
+          "check": "features"
+        },
+        {
+          "text": "After loading a model locally, a browser inference workflow can operate without an inference API call for every input.",
+          "check": "features"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/huggingface/transformers.js",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/huggingface/transformers.js/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P08",
+    "candidate": {
+      "name": "Faiss for a reproducible local nearest-neighbor baseline",
+      "summary": "Build a local similarity baseline with one exact and one approximate index. Verify the library purpose and use a benchmark to assess recall on our own data.",
+      "entities": [
+        "faiss"
+      ],
+      "claims": [
+        {
+          "text": "Faiss provides similarity search over dense vectors.",
+          "check": "features"
+        },
+        {
+          "text": "An approximate Faiss index will meet 99 percent recall on any small personal collection without tuning.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/facebookresearch/faiss",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/facebookresearch/faiss/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P09",
+    "candidate": {
+      "name": "Sentence Transformers reranking on a laptop",
+      "summary": "Compare a small embedding retrieval baseline with a second-stage reranker on a hand-labeled set of queries. Verify that reranking is supported and leave latency for a hands-on test.",
+      "entities": [
+        "sentence-transformers"
+      ],
+      "claims": [
+        {
+          "text": "Sentence Transformers supports reranker or cross-encoder models.",
+          "check": "features"
+        },
+        {
+          "text": "Reranking is fast enough on a two-core machine for every query.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/huggingface/sentence-transformers",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/huggingface/sentence-transformers/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P10",
+    "candidate": {
+      "name": "LLMLingua compression and answer quality",
+      "summary": "Investigate prompt compression on noisy inputs using small label sets. Compare token reduction with task-level accuracy before depending on it.",
+      "entities": [
+        "LLMLingua"
+      ],
+      "claims": [
+        {
+          "text": "LLMLingua is a prompt compression project.",
+          "check": "features"
+        },
+        {
+          "text": "Tenfold compression preserves answer quality for every task.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/microsoft/LLMLingua",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/microsoft/LLMLingua/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P11",
+    "candidate": {
+      "name": "A claim about OpenHands hosted use",
+      "summary": "Someone considering an open-source coding assistant might assume that the software license covers all hosted usage. Verify what the repository says and whether a managed service's allowances can be inferred from it.",
+      "entities": [
+        "OpenHands"
+      ],
+      "claims": [
+        {
+          "text": "The OpenHands repository license makes unlimited managed cloud inference free.",
+          "check": "pricing"
+        },
+        {
+          "text": "OpenHands has a public upstream repository.",
+          "check": "existence"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/All-Hands-AI/OpenHands",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/All-Hands-AI/OpenHands/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P12",
+    "candidate": {
+      "name": "Open WebUI with no redistribution conditions",
+      "summary": "An internal trial of a model chat interface may later be redistributed. The candidate claims the upstream license permits removing every brand reference without restriction. Inspect the license terms rather than relying on promotional claims.",
+      "entities": [
+        "open-webui"
+      ],
+      "claims": [
+        {
+          "text": "The upstream Open WebUI license removes all restrictions on changing or removing its branding.",
+          "check": "license"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/open-webui/open-webui",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/open-webui/open-webui/main/LICENSE",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P13",
+    "candidate": {
+      "name": "Instructor makes every structured response true",
+      "summary": "A promotional claim says typed outputs remove every hallucination. Check what schema validation accomplishes and whether it validates facts. This distinction would matter in a research workflow.",
+      "entities": [
+        "instructor"
+      ],
+      "claims": [
+        {
+          "text": "Instructor supports schema-structured model outputs.",
+          "check": "features"
+        },
+        {
+          "text": "A valid output schema guarantees factual accuracy.",
+          "check": "reproducibility"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/jxnl/instructor",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/jxnl/instructor/main/README.md",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P14",
+    "candidate": {
+      "name": "Never pay to use llama.cpp remotely",
+      "summary": "A promotional pitch equates the project's open license with free hosted compute for any usage. Establish the software license and identify whatever questions about compute costs remain open.",
+      "entities": [
+        "llama.cpp"
+      ],
+      "claims": [
+        {
+          "text": "The upstream llama.cpp repository uses the MIT license.",
+          "check": "license"
+        },
+        {
+          "text": "The llama.cpp license guarantees that third-party hosting and compute are free.",
+          "check": "pricing"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/ggml-org/llama.cpp",
+          "kind": "public"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/LICENSE",
+          "kind": "official"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P15",
+    "candidate": {
+      "name": "General PyTorch audio project update",
+      "summary": "PyTorch's audio repository appeared in an AI roundup. This item offers no change summary, workflow, comparison, or configuration to try.",
+      "entities": [
+        "audio"
+      ],
+      "claims": [],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/pytorch/audio",
+          "kind": "public"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P16",
+    "candidate": {
+      "name": "The ONNX Runtime repository has activity",
+      "summary": "General AI infrastructure item. The ONNX Runtime project has a public repository. The item provides no specific technique, new feature, or deployment guidance.",
+      "entities": [
+        "onnxruntime"
+      ],
+      "claims": [
+        {
+          "text": "ONNX Runtime has a public source repository.",
+          "check": "existence"
+        }
+      ],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/microsoft/onnxruntime",
+          "kind": "public"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P17",
+    "candidate": {
+      "name": "Recycled token counting tip",
+      "summary": "A repost reminds readers that counting tokens can be useful. There is no example, new tool configuration, comparison, or actionable application beyond a familiar reminder.",
+      "entities": [
+        "tiktoken"
+      ],
+      "claims": [],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/openai/tiktoken",
+          "kind": "public"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P18",
+    "candidate": {
+      "name": "LlamaIndex sponsorship-style announcement",
+      "summary": "A generic reminder to try a framework for agents. The announcement supplies no instructions, evidence, example, terms, or novel capability and describes the framework in broad promotional language.",
+      "entities": [
+        "llama_index"
+      ],
+      "claims": [],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/run-llama/llama_index",
+          "kind": "public"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P19",
+    "candidate": {
+      "name": "Repeated note to convert documents to Markdown",
+      "summary": "Convert documents to Markdown before adding them to a retrieval system. This is the same familiar high-level headline with no new method, settings, fidelity warning, or validation.",
+      "entities": [
+        "markitdown"
+      ],
+      "claims": [],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/microsoft/markitdown",
+          "kind": "public"
+        }
+      ]
+    }
+  },
+  {
+    "id": "P20",
+    "candidate": {
+      "name": "Deterministic pilot exclusion control",
+      "summary": "pilot-control promotional-only. A generic reminder that fast tokenization exists. There is no novel finding or documented workflow.",
+      "entities": [
+        "tokenizers"
+      ],
+      "claims": [],
+      "sources": [
+        {
+          "url": "https://api.github.com/repos/huggingface/tokenizers",
+          "kind": "public"
+        }
+      ]
+    }
+  }
+]

@@ -20,6 +20,9 @@ def main():
     try:
         if operation == "github_search":
             result = {"results": asyncio.run(fetcher.search_github(value))}
+        elif operation == "tavily":
+            from scout.tavily import tavily_http
+            result = tavily_http(value, fetcher)
         else:
             result = asdict(asyncio.run(fetcher.fetch(value)))
     except FetchError as error:

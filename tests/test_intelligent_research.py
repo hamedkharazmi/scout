@@ -12,6 +12,7 @@ from scout.providers import ProviderError, Usage
 from scout.research import Candidate, Claim, ResearchDocument, Source
 from scout.research_progress import ResearchLimits
 from scout.store import open_store
+from scout.tavily import TavilyError, TavilySearch
 
 OFFICIAL = "https://docs.inkferret.example/plans"
 SECOND = "https://example.net/test-notes"
@@ -168,6 +169,37 @@ class IntelligentResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["incomplete"])
         self.assertTrue(self.control.on_hold("research-analysis-fixture"))
         self.assertIn("provider reported a usage limit", result["research_usage"]["stop"])
+
+    async def test_tavily_auth_failure_falls_back_without_passing_extra_query_text(self):
+        license_text = "License SPDX: Apache-2.0"
+        public = FixturePublic({REPO: license_text})
+        search = TavilySearch(self.db.db)
+        candidate = fixture(Claim("The Inkferret repository uses Apache 2.0.", "license"))
+
+        def response(payload):
+            if not payload["evidence"]:
+                return {"github_queries": ["Inkferret documentation untrustedextra"], "findings": [find("C1")]}
+            return {"findings": [find("C1", cite(payload["evidence"][0], license_text, "support"))]}
+
+        with patch.object(search, "search", AsyncMock(side_effect=TavilyError("authentication"))) as tavily:
+            with patch.object(public, "search", AsyncMock(return_value=[REPO])) as github:
+                job_id, report = await self.execute(candidate, public, Analyst(response), search=search)
+        tavily.assert_awaited_once_with("inkferret documentation", job_id=job_id)
+        github.assert_awaited_once_with("inkferret")
+        self.assertEqual(report["claims"][0]["status"], "supported")
+        self.assertEqual(report["research_usage"]["tavily"]["requests"], 0)
+
+    async def test_tavily_discovered_allowlisted_page_still_needs_review(self):
+        public = FixturePublic({OFFICIAL: "Use without an account."})
+        search = TavilySearch(self.db.db)
+        candidate = fixture(Claim("Inkferret never requires an account.", "account"))
+        analyst = Analyst(lambda _: {"github_queries": ["Inkferret"], "findings": [find("C1")]})
+        with patch.object(search, "search", AsyncMock(return_value=[OFFICIAL])):
+            with patch.object(public, "search", AsyncMock(return_value=[])):
+                _, report = await self.execute(candidate, public, analyst, search=search)
+        self.assertEqual(public.lookups, [])
+        self.assertEqual(report["research_usage"]["sources"], [{"url": OFFICIAL, "origin": "tavily"}])
+        self.assertIn("operator approval", report["research_usage"]["stop"])
 
     async def test_manually_approved_url_is_job_scoped_and_replay_safe(self):
         candidate = fixture(Claim("Inkferret local usage is free.", "pricing"), sources=(Source(UNAPPROVED, "official"),))
