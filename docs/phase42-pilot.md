@@ -1,5 +1,7 @@
 # Phase 4.2 pilot and operator review
 
+[Native Codex search and the resumed investigations](native-codex-search.md#pilot-follow-up) record the follow-up to this initial run. Tavily is disabled by default and requires no credentials for the current milestone.
+
 ## Submit and review candidates
 
 Author the description outside Telegram. Use your own words and include public source links you have reviewed for the intended use. The [pilot dataset](../fixtures/phase42-pilot.json) contains 20 examples. Copy the value of an entry's `candidate` field into a local JSON file, or follow this shape.

@@ -65,7 +65,7 @@ class PublicResearchTests(unittest.TestCase):
     def test_plain_and_json_content_types(self):
         fetcher = PublicFetcher(["example.com"])
         with patch.object(fetcher, "_request", return_value=(200, "", b"hello\nworld", "text/plain")):
-            self.assertEqual(asyncio.run(fetcher.fetch("https://example.com/")).text, "hello world")
+            self.assertEqual(asyncio.run(fetcher.fetch("https://example.com/")).text, "hello\nworld")
         with patch.object(fetcher, "_request", return_value=(200, "", b'{"title":"T","text":"body"}', "application/json")):
             doc = asyncio.run(fetcher.fetch("https://example.com/"))
         self.assertEqual((doc.title, doc.text), ("T", "T body"))

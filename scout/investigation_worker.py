@@ -168,11 +168,12 @@ async def investigate(store, job, provider: ResearchProvider):
 
 
 async def run_investigations(store, provider: ResearchProvider, *, timeout=55, once=False,
-                             analyst=None, search=None, limits=None):
+                             analyst=None, search=None, limits=None, native_mode=None):
     store.recover()
     while True:
         store.enqueue_qualified()
-        job = store.take(provider.name)
+        hold = analyst is not None and store.on_hold("research-analysis-" + analyst.name)
+        job = None if hold else store.take(provider.name)
         if job is None:
             if once:
                 return
@@ -185,7 +186,7 @@ async def run_investigations(store, provider: ResearchProvider, *, timeout=55, o
 
         try:
             if analyst is not None:
-                value = await InvestigationRun(store, job, provider, analyst, search, limits).run()
+                value = await InvestigationRun(store, job, provider, analyst, search, limits, native_mode=native_mode).run()
             else:
                 async with asyncio.timeout(timeout):
                     value = await investigate(store, job, provider)

@@ -14,6 +14,10 @@ class CodexIsolation:
         if not self.bwrap:
             raise ScoutError("Install bubblewrap to run the Codex provider in isolation.")
         self.binary = native_binary(Path(executable))
+        host = self.binary.with_name("codex-code-mode-host")
+        if not is_native_executable(host):
+            raise ScoutError("The supported Codex installation needs an executable codex-code-mode-host beside the native codex binary.")
+        self.host = host.resolve()
         dedicated = os.environ.get("SCOUT_CODEX_HOME")
         self.dedicated = Path(dedicated).expanduser().resolve() if dedicated else None
         if self.dedicated is not None:
@@ -38,7 +42,9 @@ class CodexIsolation:
             "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
             "--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf", "--ro-bind-try", "/etc/hosts", "/etc/hosts",
             "--ro-bind", "/etc/ssl/certs", "/etc/ssl/certs",
-            "--ro-bind", str(self.binary), "/program/codex", "--bind", str(directory), "/work",
+            "--ro-bind", str(self.binary), "/program/codex",
+            "--ro-bind", str(self.host), "/program/codex-code-mode-host",
+            "--bind", str(directory), "/work",
             "--chdir", "/work",
         ]
         command.extend(("--dir", "/account"))
@@ -54,12 +60,23 @@ def native_binary(path: Path) -> Path:
         target = {"x86_64": ("x64", "x86_64"), "aarch64": ("arm64", "aarch64")}.get(platform.machine())
         if target:
             package, architecture = target
-            vendor = binary.parent.parent / "node_modules" / "@openai" / f"codex-linux-{package}" / "vendor"
-            binary = vendor / f"{architecture}-unknown-linux-musl" / "bin" / "codex"
+            relative = Path("node_modules", "@openai", f"codex-linux-{package}", "vendor",
+                            f"{architecture}-unknown-linux-musl", "bin", "codex")
+            # npm and pnpm can nest the platform package or hoist it to an ancestor.
+            for parent in binary.parents:
+                candidate = (parent / relative).resolve()
+                if is_native_executable(candidate):
+                    return candidate
+    if is_native_executable(binary):
+        return binary
+    raise ScoutError("Set SCOUT_CODEX_BIN to the native Codex executable, or install the supported npm package.")
+
+
+def is_native_executable(path):
     try:
-        with binary.open("rb") as executable:
-            if executable.read(4) == b"\x7fELF" and os.access(binary, os.X_OK):
-                return binary
+        if path.is_file() and os.access(path, os.X_OK):
+            with path.open("rb") as executable:
+                return executable.read(4) == b"\x7fELF"
     except OSError:
         pass
-    raise ScoutError("Set SCOUT_CODEX_BIN to the native Codex executable, or install the supported npm package.")
+    return False

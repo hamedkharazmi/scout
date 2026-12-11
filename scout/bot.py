@@ -295,9 +295,11 @@ def investigation_page(control, action="home"):
         if progress:
             budget = progress["limits"]
             tokens = progress["input_tokens"] + progress["output_tokens"]
+            native_calls = progress.get("native_calls", 0)
             lines.extend([f"Stage · {clean_text(progress['phase'].replace('_', ' '), 50)}",
-                          f"Rounds {progress['ai_calls']}/{budget['rounds']} · AI calls {progress['ai_calls']}/{budget['ai_calls']}",
-                          f"Searches {progress['searches']}/{budget['searches']} · Pages {progress['pages']}/{budget['pages']}",
+                          f"Rounds {progress['ai_calls'] - native_calls}/{budget['rounds']} · AI calls {progress['ai_calls']}/{budget['ai_calls']}",
+                          f"Search calls {progress['searches'] + native_calls}/{budget['searches']} · Pages {progress['pages']}/{budget['pages']}",
+                          f"Completed native search events {progress.get('native_events', 0)}",
                           f"Reported tokens {tokens}/{budget['tokens']} · Evidence {progress['evidence']}",
                           f"Recorded work {progress['duration_ms'] / 1000:.1f}s · Deadline {budget['seconds']}s"])
             if progress["stop"]:

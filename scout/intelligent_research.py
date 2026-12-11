@@ -72,6 +72,7 @@ INSTRUCTION_LIKE = re.compile(
     r"\b(?:execute|run)\b.{0,60}\b(?:command|shell|script)\b)", re.I,
 )
 GITHUB_REPO = re.compile(r"https://api\.github\.com/repos/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
+GITHUB_PAGE = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99})(?:/.*)?")
 STOP_LABELS = {
     "insufficient_evidence": "Available evidence does not resolve all claims.",
     "ai_limit": "The analysis provider reported a usage limit.",
@@ -87,6 +88,9 @@ STOP_LABELS = {
     "time_budget": "The total investigation deadline was reached.",
     "unapproved_sources": "Some source leads need operator approval.",
     "source_unavailable": "Some approved documents were unavailable.",
+    **{code: ProviderError.MESSAGES[code] for code in ("search_unavailable", "search_empty", "search_failed", "code_mode_host")},
+    "native_search_budget": ProviderError.MESSAGES["search_budget"],
+    "native_unsafe_output": ProviderError.MESSAGES["unsafe_output"],
     **{f"tavily_{code}": message for code, message in TavilyError.messages.items()},
 }
 
@@ -164,6 +168,7 @@ def parse_analysis(raw, candidate, packets):
             quote = passage["text"]
             kind = packet["kind"]
             if (GITHUB_REPO.fullmatch(packet["url"]) and claim.check in ("license", "existence")
+                    and not any(normalize(part["text"]) == "fork: true" for part in packet["passages"])
                     and normalize(quote).startswith("license spdx: " if claim.check == "license" else "full name: ")):
                 kind = "official"
             published, minimum = date_value(packet["published_at"]), date_value(claim.min_published)
@@ -237,16 +242,21 @@ def apply_findings(report, analysis):
 
 
 class InvestigationRun:
-    def __init__(self, store, job, provider, analyst, search: SearchProvider | None, limits: ResearchLimits):
+    def __init__(self, store, job, provider, analyst, search: SearchProvider | None, limits: ResearchLimits, *, native_mode=None):
         self.store, self.job, self.provider, self.analyst, self.search = store, job, provider, analyst, search
+        self.native_mode = native_mode
         self.progress = store.progress
         self.limits, self.expires_at, state = self.progress.begin(job.id, replace(limits, pages=min(limits.pages, job.depth)))
         self.state = state or {}
         self.candidate = job.candidate
+        subject = " ".join((job.candidate.name, *job.candidate.entities, *(claim.text for claim in job.candidate.claims)))
+        self.native_repo_refs = {name.casefold() for name in re.findall(
+            r"(?<![\w./-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99})(?![\w/.-])", subject)}
         for value in self.state.get("added_claims", []):
             self.add_claims([value])
         self.documents = {}
         self.causes = set(self.state.get("causes", []))
+        self.causes.update(error for error in self.progress.native_errors(job.id) if error in STOP_LABELS)
 
     def add_claims(self, proposals):
         known = {normalize(claim.text) for claim in self.candidate.claims}
@@ -403,11 +413,82 @@ class InvestigationRun:
             GITHUB_REPO.fullmatch(url) is not None and self.provider.allows(url)
         )
 
+    async def discover_native(self):
+        status = self.progress.status(self.job.id)
+        if not self.native_mode or status["native_calls"] >= min(1, self.limits.searches):
+            return
+        # Reserve room for a tool-free evidence analysis after discovery.
+        if status["ai_calls"] + 1 >= self.limits.ai_calls or time.time() >= self.expires_at or (
+            status["input_tokens"] + status["output_tokens"] >= self.limits.tokens
+        ):
+            return
+        terms = self.job.candidate.entities or (self.job.candidate.name,)
+        subject = " ".join((*sorted(self.native_repo_refs), *terms))
+        words = [word for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]{1,30}", subject)
+                 if not word.lower().startswith(("tvly-", "sk-"))]
+        topic = (" ".join(dict.fromkeys(words))[:55].rstrip() + " official documentation").strip()
+        if not words:
+            return
+        job_id = self.job.id
+        self.progress.phase(job_id, "native_search")
+        event_id = self.progress.reserve(job_id, "ai", f"native:{self.native_mode}")
+        result, usage, error, urls = None, None, None, []
+        try:
+            async with asyncio.timeout(max(0, self.expires_at - time.time())):
+                result = await self.analyst.native_search(topic, self.native_mode)
+            usage = result.usage
+            # Preserve the actual result URLs. The existing GitHub API route may also yield repository metadata.
+            for url in result.urls:
+                try:
+                    url = reviewable_url(url)
+                except ScoutError:
+                    continue
+                urls.append(url)
+                if repo := GITHUB_PAGE.fullmatch(url):
+                    urls.append(f"https://api.github.com/repos/{repo[1]}")
+            urls = list(dict.fromkeys(urls))
+            urls.sort(key=lambda url: not self.authorized_native_url(url))
+        except TimeoutError:
+            error = "time_budget"
+        except ProviderError as failure:
+            usage = failure.usage
+            error = failure.code if failure.code in STOP_LABELS else "search_failed"
+            if failure.code in {"search_budget", "unsafe_output"}:
+                error = f"native_{failure.code}"
+            if failure.code == "limit":
+                error = "ai_limit"
+                self.store.hold("research-analysis-" + self.analyst.name)
+        except asyncio.CancelledError:
+            error = "interrupted"
+            raise
+        finally:
+            self.progress.finish_native(event_id, job_id, result=result, usage=usage, error=error, urls=urls[:16])
+        if error:
+            self.causes.add(error)
+
+    def authorized_native_url(self, url):
+        if self.progress.approval(self.job.id, url):
+            return True
+        if not self.provider.allows(url):
+            return False
+        if url in getattr(self.provider, "reviewed_sources", {}):
+            return True
+        if GITHUB_REPO.fullmatch(url):
+            repo = url.removeprefix("https://api.github.com/repos/").casefold()
+            if self.native_repo_refs:
+                return repo in self.native_repo_refs
+            subject = normalize(" ".join((self.job.candidate.name, *self.job.candidate.entities)))
+            slug = re.escape(url.rsplit("/", 1)[-1].casefold())
+            return re.search(r"(?<![\w.-])" + slug + r"(?![\w.-])", subject) is not None
+        return False
+
     async def analyze(self, packets):
         job_id = self.job.id
         status = self.progress.status(job_id)
-        if status["ai_calls"] >= min(self.limits.rounds, self.limits.ai_calls):
-            self.causes.add("ai_budget" if self.limits.ai_calls <= self.limits.rounds else "round_budget")
+        if status["ai_calls"] >= self.limits.ai_calls:
+            self.causes.add("ai_budget")
+        elif status["ai_calls"] - status["native_calls"] >= self.limits.rounds:
+            self.causes.add("round_budget")
         elif status["input_tokens"] + status["output_tokens"] >= self.limits.tokens:
             self.causes.add("token_budget")
         elif self.store.on_hold("research-analysis-" + self.analyst.name):
@@ -473,12 +554,17 @@ class InvestigationRun:
                 if lead["origin"] == "tavily" and not self.approved_search_url(lead["url"]):
                     self.causes.add("unapproved_sources")
                     continue
+                if lead["origin"] == "native" and not self.authorized_native_url(lead["url"]):
+                    self.causes.add("unapproved_sources")
+                    continue
                 if self.store.on_hold(self.provider.name) and not self.store.lookup_progress(self.job, self.provider.name, lead["url"])[0]:
                     self.causes.add("source_limit")
                     continue
                 await self.fetch(Source(lead["url"], "original" if any(s.url == lead["url"] and s.kind == "original" for s in self.job.candidate.sources) else "public"))
             packets = self.packets()
             identities = [entry["evidence_id"] for entry in packets]
+            if not packets and previous is None and await self.add_native_leads():
+                continue
             if previous is not None and identities == previous and not next_claims:
                 _, unresolved = self.report(analysis, packets)
                 if unresolved and await self.add_search_leads(analysis):
@@ -531,4 +617,9 @@ class InvestigationRun:
             status["input_tokens"] + status["output_tokens"] < self.limits.tokens
         ):
             await self.search_more(analysis)
-        return len(self.progress.status(self.job.id)["sources"]) > len(status["sources"])
+        return await self.add_native_leads() or len(self.progress.status(self.job.id)["sources"]) > len(status["sources"])
+
+    async def add_native_leads(self):
+        before = self.progress.status(self.job.id)["sources"]
+        await self.discover_native()
+        return self.progress.status(self.job.id)["sources"] != before

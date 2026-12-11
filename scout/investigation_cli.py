@@ -4,9 +4,10 @@ import asyncio
 import json
 from pathlib import Path
 
-from .codex_provider import CodexProvider
+from .codex_provider import SEARCH_MODES, CodexProvider
 from .investigation_worker import PublicResearchProvider, run_investigations
 from .local import ScoutError, exclusive_use
+from .providers import ProviderError
 from .research import read_candidate
 from .research_progress import ResearchLimits
 from .store import open_store
@@ -18,6 +19,8 @@ def add_parser(commands, positive_int):
     actions = research.add_subparsers(dest="research_action", required=True)
     for name in ("status", "enable", "disable"):
         actions.add_parser(name)
+    check = actions.add_parser("native-search-check", help="verify isolated Codex search with a fixed public query")
+    check.add_argument("--native-search-mode", choices=SEARCH_MODES, default="cached")
     for name in ("tavily-check", "tavily-usage"):
         options = actions.add_parser(name)
         options.add_argument("--tavily-day", type=int, default=DAY_LIMIT)
@@ -47,7 +50,9 @@ def add_parser(commands, positive_int):
     worker.add_argument("--catalog", type=Path, help="operator-reviewed public sources and claim match rules")
     worker.add_argument("--timeout", type=positive_int, default=55)
     worker.add_argument("--analysis", choices=("off", "codex"), default="off")
-    worker.add_argument("--search", choices=("off", "github", "tavily"), default="off")
+    worker.add_argument("--search", choices=("native", "off", "github", "tavily"),
+                        help="native by default with Codex analysis; off with deterministic analysis")
+    worker.add_argument("--native-search-mode", choices=SEARCH_MODES, default="cached")
     worker.add_argument("--tavily-day", type=int, default=DAY_LIMIT)
     worker.add_argument("--tavily-month", type=int, default=MONTH_LIMIT)
     for name, default in vars(ResearchLimits()).items():
@@ -57,6 +62,22 @@ def add_parser(commands, positive_int):
 
 def run_command(args, data_dir, db_path, run_with_signals):
     action = args.research_action
+    if action == "native-search-check":
+        with exclusive_use(data_dir / "scout.research.lock") as lock:
+            with open_store(db_path) as store:
+                if store.investigation.on_hold("research-analysis-codex"):
+                    raise ScoutError("Scout is holding Codex research after a provider limit. Try after the hold expires.")
+            provider = CodexProvider(worker_lock=lock, data_dir=data_dir)
+
+            async def check():
+                try:
+                    result = await provider.native_search("Python 3.11 asyncio TaskGroup official documentation", args.native_search_mode)
+                except ProviderError as error:
+                    raise ScoutError(str(error)) from None
+                print(f"Verified {result.events} completed {args.native_search_mode} search event with {len(result.urls)} usable URLs.")
+
+            asyncio.run(run_with_signals(check()))
+        return
     if action == "worker":
         if args.timeout > 180:
             raise ScoutError("Use an investigation deadline of at most 180 seconds.")
@@ -71,16 +92,24 @@ def run_command(args, data_dir, db_path, run_with_signals):
         except ValueError:
             raise ScoutError("Use valid public DNS hostnames for the research allowlist.") from None
         limits = ResearchLimits(**{name: getattr(args, f"max_{name}") for name in vars(ResearchLimits())})
-        if args.search != "off" and args.analysis == "off":
+        search_mode = args.search or ("native" if args.analysis == "codex" else "off")
+        if search_mode != "off" and args.analysis == "off":
             raise ScoutError("Select an analysis provider to use planned repository search.")
         with exclusive_use(data_dir / "scout.research.lock") as lock, open_store(db_path) as store:
             analyst = CodexProvider(args.timeout, worker_lock=lock, data_dir=data_dir) if args.analysis == "codex" else None
-            search = TavilySearch(store.db, args.tavily_day, args.tavily_month) if args.search == "tavily" else (
-                provider if args.search == "github" else None)
-            asyncio.run(run_with_signals(run_investigations(
-                store.investigation, provider, timeout=args.timeout, once=args.once,
-                analyst=analyst, search=search, limits=limits,
-            )))
+            search = TavilySearch(store.db, args.tavily_day, args.tavily_month) if search_mode == "tavily" else (
+                provider if search_mode == "github" else None)
+            async def run():
+                if analyst is not None:
+                    try:
+                        await analyst.verify_installation()
+                    except ProviderError as error:
+                        raise ScoutError(str(error)) from None
+                await run_investigations(store.investigation, provider, timeout=args.timeout, once=args.once,
+                                         analyst=analyst, search=search, limits=limits,
+                                         native_mode=args.native_search_mode if search_mode == "native" else None)
+
+            asyncio.run(run_with_signals(run()))
         return
     with open_store(db_path) as store:
         research = store.investigation

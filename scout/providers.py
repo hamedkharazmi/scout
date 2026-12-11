@@ -82,6 +82,11 @@ class ProviderError(Exception):
         "transient": "The provider is temporarily unavailable.",
         "invalid_output": "The provider returned an invalid editorial result.",
         "unsafe_output": "The provider reported an unexpected tool action.",
+        "code_mode_host": "Codex could not start its packaged Code Mode host inside isolation.",
+        "search_unavailable": "Codex did not complete a native search call.",
+        "search_empty": "Codex native search returned no usable public source URLs.",
+        "search_failed": "Codex reported an error while running native search.",
+        "search_budget": "Codex exceeded the requested native search event limit.",
         "interrupted": "The provider attempt was interrupted.",
         "unexpected": "The provider attempt stopped unexpectedly.",
     }

@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS research_events (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS research_events_job ON research_events (job_id, kind, target);
+CREATE TABLE IF NOT EXISTS research_native_searches (
+    event_id INTEGER PRIMARY KEY REFERENCES research_events(id),
+    completed_events INTEGER NOT NULL,
+    result_count INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS research_material (
     id INTEGER PRIMARY KEY,
     job_id INTEGER NOT NULL REFERENCES investigation_jobs(id),
@@ -125,6 +130,10 @@ class ResearchProgress:
     def targets(self, job_id, kind):
         return {row[0] for row in self.db.execute("SELECT target FROM research_events WHERE job_id = ? AND kind = ?", (job_id, kind))}
 
+    def native_errors(self, job_id):
+        return [row[0] for row in self.db.execute("""SELECT error FROM research_events
+            WHERE job_id = ? AND kind = 'ai' AND target LIKE 'native:%' AND error IS NOT NULL""", (job_id,))]
+
     def reserve(self, job_id, kind, target):
         with self.db:
             return self.db.execute("INSERT INTO research_events (job_id, kind, target, started_at) VALUES (?, ?, ?, ?)",
@@ -132,22 +141,34 @@ class ResearchProgress:
 
     def finish(self, event, *, usage=None, error=None):
         with self.db:
-            self.db.execute("""UPDATE research_events SET duration_ms = max(0, CAST((? - started_at) * 1000 AS INTEGER)),
-                input_tokens = ?, output_tokens = ?, cached_input_tokens = ?, error = ? WHERE id = ?""",
-                (time.time(), getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None),
-                 getattr(usage, "cached_input_tokens", None), error, event))
+            self._finish(event, usage, error)
+
+    def _finish(self, event, usage, error):
+        self.db.execute("""UPDATE research_events SET duration_ms = max(0, CAST((? - started_at) * 1000 AS INTEGER)),
+            input_tokens = ?, output_tokens = ?, cached_input_tokens = ?, error = ? WHERE id = ?""",
+            (time.time(), getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None),
+             getattr(usage, "cached_input_tokens", None), error, event))
+
+    def finish_native(self, event, job_id, *, result, usage, error, urls):
+        with transaction(self.db):
+            self._finish(event, usage, error)
+            if result is not None:
+                self.db.execute("INSERT INTO research_native_searches VALUES (?, ?, ?)", (event, result.events, len(result.urls)))
+                self.db.executemany("INSERT OR IGNORE INTO research_leads VALUES (?, ?, 'native')", ((job_id, url) for url in urls))
 
     def status(self, job_id):
         session = self.db.execute("SELECT limits, phase, stop FROM research_sessions WHERE job_id = ?", (job_id,)).fetchone()
         if not session:
             return None
         totals = self.db.execute("""SELECT count(CASE WHEN kind = 'ai' THEN 1 END) AS ai_calls,
+            count(CASE WHEN kind = 'ai' AND target LIKE 'native:%' THEN 1 END) AS native_calls,
+            coalesce(sum(completed_events), 0) AS native_events,
             count(CASE WHEN kind = 'search' THEN 1 END) AS searches, count(DISTINCT CASE WHEN kind = 'page' THEN target END) AS pages,
             coalesce(sum(input_tokens), 0) AS input_tokens, coalesce(sum(output_tokens), 0) AS output_tokens,
             coalesce(sum(cached_input_tokens), 0) AS cached_input_tokens,
             count(CASE WHEN kind = 'ai' AND duration_ms IS NOT NULL AND input_tokens IS NULL AND output_tokens IS NULL THEN 1 END) AS unmetered,
             coalesce(sum(duration_ms), 0) AS duration_ms
-            FROM research_events WHERE job_id = ?""", (job_id,)).fetchone()
+            FROM research_events LEFT JOIN research_native_searches ON event_id = research_events.id WHERE job_id = ?""", (job_id,)).fetchone()
         sources = [dict(row) for row in self.db.execute("SELECT url, origin FROM research_leads WHERE job_id = ? ORDER BY rowid LIMIT 24", (job_id,))]
         evidence = self.db.execute("SELECT count(*) FROM research_material WHERE job_id = ?", (job_id,)).fetchone()[0]
         return {**dict(totals), "limits": json.loads(session["limits"]), "phase": session["phase"], "stop": session["stop"],

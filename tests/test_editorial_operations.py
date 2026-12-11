@@ -103,7 +103,10 @@ class EditorialOperationsTests(unittest.IsolatedAsyncioTestCase):
                 directory.mkdir(mode=0o700)
             for file in (account / "auth.json", account / "other-token", data / "canary"):
                 file.touch(mode=0o600)
-            with patch.dict(os.environ, {"SCOUT_CODEX_BIN": sys.executable, "SCOUT_CODEX_HOME": str(account)}):
+            binary = base / "codex"
+            shutil.copy2(sys.executable, binary)
+            shutil.copy2(sys.executable, base / "codex-code-mode-host")
+            with patch.dict(os.environ, {"SCOUT_CODEX_BIN": str(binary), "SCOUT_CODEX_HOME": str(account)}):
                 provider = CodexProvider(data_dir=data)
                 source = (
                     "import os; from pathlib import Path\n"
@@ -111,6 +114,8 @@ class EditorialOperationsTests(unittest.IsolatedAsyncioTestCase):
                     "assert not Path('/account/other-token').exists()\n"
                     f"assert not Path({str(data / 'canary')!r}).exists()\n"
                     "assert not os.access('/account/auth.json', os.W_OK)\n"
+                    "assert Path('/program/codex-code-mode-host').is_file()\n"
+                    "assert not os.access('/program/codex-code-mode-host', os.W_OK)\n"
                     "Path('/work/inside').touch()\n"
                 )
                 code, _, stderr = await provider._run(["-c", source], workspace, 3)

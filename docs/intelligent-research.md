@@ -1,5 +1,7 @@
 # Phase 4.1 intelligent research
 
+This page covers the earlier provider comparison and benchmark. See [native Codex search](native-codex-search.md) for the current default, isolation and pilot follow-up.
+
 ## Discovery options
 
 | Mechanism | Confirmed capabilities and limits | Scout use |

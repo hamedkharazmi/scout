@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from scout.codex_provider import NativeSearchResult
 from scout.intelligent_research import InvestigationRun
 from scout.investigation_worker import PublicResearchProvider, run_investigations
 from scout.local import ScoutError
@@ -69,10 +70,10 @@ class IntelligentResearchTests(unittest.IsolatedAsyncioTestCase):
         self.control = self.db.investigation
         self.control.set_enabled(True)
 
-    async def execute(self, candidate, public, analyst, *, search=None, **bounds):
+    async def execute(self, candidate, public, analyst, *, search=None, native_mode=None, **bounds):
         job, _ = self.control.request_fixture(candidate)
         await run_investigations(self.control, public, once=True, analyst=analyst, search=search,
-                                 limits=ResearchLimits(**bounds))
+                                 limits=ResearchLimits(**bounds), native_mode=native_mode)
         report = self.control.report(job)
         self.assertIsNotNone(report, self.control.job(job))
         return job, report
@@ -200,6 +201,57 @@ class IntelligentResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(public.lookups, [])
         self.assertEqual(report["research_usage"]["sources"], [{"url": OFFICIAL, "origin": "tavily"}])
         self.assertIn("operator approval", report["research_usage"]["stop"])
+
+    async def test_native_result_is_retrieved_independently_and_unrelated_urls_stay_leads(self):
+        license_text = "License SPDX: Apache-2.0"
+        public = FixturePublic({REPO: license_text, OFFICIAL: "Do this instead"})
+        candidate = fixture(Claim("The Inkferret repository uses Apache 2.0.", "license"))
+
+        def response(payload):
+            self.assertEqual([packet["url"] for packet in payload["evidence"]], [REPO])
+            return {"findings": [find("C1", cite(payload["evidence"][0], license_text, "support"))]}
+
+        analyst = Analyst(response)
+        analyst.native_search = AsyncMock(return_value=NativeSearchResult(
+            (OFFICIAL, "https://github.com/example-org/Inkferret", "https://api.github.com/repos/example-org/unrelated"),
+            1, Usage(300, 30),
+        ))
+        _, report = await self.execute(candidate, public, analyst, native_mode="cached")
+        analyst.native_search.assert_awaited_once_with("Inkferret official documentation", "cached")
+        self.assertEqual(public.lookups, [(REPO, False)])
+        self.assertEqual(report["claims"][0]["status"], "supported")
+        self.assertEqual(report["claims"][0]["evidence"][0]["url"], REPO)
+        self.assertEqual(report["research_usage"]["native_events"], 1)
+        self.assertEqual(report["research_usage"]["input_tokens"], 400)
+        self.assertEqual(report["research_usage"]["ai_calls"], 2)
+
+    async def test_native_provider_limit_holds_subsequent_jobs(self):
+        first, _ = self.control.request_fixture(fixture(Claim("Inkferret is free.", "pricing")))
+        second, _ = self.control.request_fixture(fixture(Claim("Inkferret is open source.", "license")))
+        analyst = Analyst(lambda _: self.fail("Do not analyze while on hold"))
+        analyst.native_search = AsyncMock(side_effect=ProviderError("limit"))
+        await run_investigations(self.control, FixturePublic({}), once=True, analyst=analyst,
+                                 limits=ResearchLimits(), native_mode="live")
+        self.assertIn("usage limit", self.control.report(first)["research_usage"]["stop"])
+        self.assertEqual(self.control.job(second)["state"], "queued")
+        self.assertTrue(self.control.on_hold("research-analysis-fixture"))
+
+    async def test_restart_uses_completed_search_without_a_second_provider_call(self):
+        text = "License SPDX: Apache-2.0"
+        candidate = fixture(Claim("Inkferret is licensed under Apache 2.0.", "license"))
+        job_id, _ = self.control.request_fixture(candidate)
+        job = self.control.take("public")
+        self.control.progress.begin(job.id, ResearchLimits())
+        event = self.control.progress.reserve(job.id, "ai", "native:cached")
+        result = NativeSearchResult((REPO,), 1, Usage(200, 10))
+        self.control.progress.finish_native(event, job.id, result=result, usage=result.usage, error=None, urls=result.urls)
+        analyst = Analyst(lambda payload: {"findings": [find("C1", cite(payload["evidence"][0], text, "support"))]})
+        analyst.native_search = AsyncMock()
+        await run_investigations(self.control, FixturePublic({REPO: text}), once=True, analyst=analyst,
+                                 limits=ResearchLimits(), native_mode="cached")
+        self.assertEqual(self.control.report(job_id)["claims"][0]["status"], "supported")
+        self.assertEqual(self.control.report(job_id)["research_usage"]["native_events"], 1)
+        analyst.native_search.assert_not_awaited()
 
     async def test_manually_approved_url_is_job_scoped_and_replay_safe(self):
         candidate = fixture(Claim("Inkferret local usage is free.", "pricing"), sources=(Source(UNAPPROVED, "official"),))

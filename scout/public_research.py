@@ -281,7 +281,7 @@ class PublicFetcher:
                 title, text = _clean(" ".join(parser.title_parts)), _clean_html("".join(parser.parts))
                 published_at = parser.published_at
             elif media == "text/plain":
-                title, text = "", _clean(decoded)
+                title, text = "", _clean_html(decoded)
             elif media == "application/json" or media.endswith("+json"):
                 try:
                     value = json.loads(decoded)

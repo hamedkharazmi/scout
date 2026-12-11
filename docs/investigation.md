@@ -1,6 +1,6 @@
 # Phase 4 investigation and verification
 
-This page records the deterministic verification baseline. [Phase 4.1 intelligent research](intelligent-research.md) adds optional AI analysis, repository search, and exact-URL approval.
+This page records the deterministic verification baseline. [Native Codex search](native-codex-search.md) diagnoses the original isolated-probe failure and records the current provider behavior. [Phase 4.1 intelligent research](intelligent-research.md) introduced AI analysis, repository search, and exact-URL approval.
 
 ## Verified research capabilities
 
