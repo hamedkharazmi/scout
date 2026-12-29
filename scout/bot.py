@@ -1,6 +1,7 @@
 """Private Bot API controls for Scout's shared local state."""
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -1834,11 +1835,22 @@ def x2tg_preview_keyboard(row):
         rows.append([("🚀 Publish (no link)", f"x2tg_pub:{draft_id}:nosrc")])
     else:
         rows.append([("🚀 Publish to @TheMissAI", f"x2tg_pub:{draft_id}:nosrc")])
-    rows.append([("💬 Ask Codex to revise", f"input:x2tg_revise:{draft_id}"), ("🎨 Generate image", f"x2tg_img:{draft_id}")])
+    rows.append([("💬 Ask Codex to revise", f"input:x2tg_revise:{draft_id}")])
+    rows.append([("🎨 Generate image", f"x2tg_img:{draft_id}"), ("🖼 Image with logo/ref", f"input:x2tg_ref_img:{draft_id}")])
     rows.append([("🔁 Regenerate", f"x2tg_regen:{draft_id}"), ("✏️ Edit text", f"input:x2tg_edit:{draft_id}")])
     rows.append([("🔗 Set tool link", f"input:x2tg_link:{draft_id}"), ("📎 Attach media", f"input:x2tg_media:{draft_id}")])
     rows.append([("🗑 Discard", f"x2tg_del:{draft_id}"), ("Menu", "home")])
     return keyboard(rows)
+
+
+async def download_telegram_photo(bot, file_id):
+    buf = io.BytesIO()
+    await bot.download(file_id, destination=buf)
+    data = buf.getvalue()
+    ext = post_images.image_suffix(data) if data else None
+    if not data or not ext or len(data) > post_images.MAX_IMAGE:
+        return None
+    return data, ext
 
 
 async def send_x2tg_preview(message, row):
@@ -3750,6 +3762,36 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
             media_kind, file_id = "photo", message.photo[-1].file_id
         else:
             media_kind, file_id = "video", message.video.file_id
+        if match := re.fullmatch(r"x2tg_ref_img:(\d+)", field):
+            if not message.photo:
+                await message.answer(tr("Please send a photo (logo or screenshot), not a video."),
+                                     link_preview_options=NO_PREVIEW, protect_content=True)
+                return
+            with control.db:
+                control.db.execute("DELETE FROM strategy_replies WHERE owner=?", (owner,))
+            await message.answer(tr("🎨 Generating a Miss AI cover image with your reference (takes ~20–40s)..."),
+                                 link_preview_options=NO_PREVIEW, protect_content=True)
+            try:
+                draft_id = positive(match[1])
+                row = x_to_telegram.get_draft(control.db, owner, draft_id)
+                ref_img = await download_telegram_photo(message.bot, file_id)
+                if not ref_img:
+                    raise ScoutError(tr("Could not read that reference image. Send a standard PNG or JPG photo."))
+                img_bytes, ext = await x_to_telegram.generate_cover_image(
+                    control.db, row["x_text"], row["telegram_fa"], row["source_url"],
+                    reference_image=ref_img, extra_note=(message.caption or "").strip(),
+                )
+                x_to_telegram.update_draft_media(
+                    control.db, owner, draft_id,
+                    media_kind="photo", media_file_id=None, media_bytes=img_bytes, media_ext=ext,
+                )
+                updated = x_to_telegram.get_draft(control.db, owner, draft_id)
+                await send_x2tg_preview(message, updated)
+            except (ScoutError, ValueError) as error:
+                body = translated_error(error) if isinstance(error, ScoutError) else tr("Image generation did not return a valid image. Try again.")
+                await message.answer(body, reply_markup=keyboard([[("🔁 X → Telegram", "x2tg"), ("Menu", "home")]]),
+                                     link_preview_options=NO_PREVIEW, protect_content=True)
+            return
         if match := re.fullmatch(r"x2tg_media:(\d+)", field):
             try:
                 draft_id = positive(match[1])
@@ -3926,6 +3968,9 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 elif match := re.fullmatch(r"x2tg_media:(\d+)", field):
                     x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
                     prompt = tr("Send the photo or video you want to attach to this Telegram post.")
+                elif match := re.fullmatch(r"x2tg_ref_img:(\d+)", field):
+                    x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
+                    prompt = tr("Send the app logo or reference photo right here (you can also add a short caption with visual instructions).")
                 elif match := re.fullmatch(r"x2tg_link:(\d+)", field):
                     x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
                     prompt = tr("Send the official tool or source HTTPS link to attach to this Telegram post.")
@@ -3993,8 +4038,17 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 await message.answer(tr("🎨 Generating a Miss AI cover image (takes ~20–40s)..."),
                                      link_preview_options=NO_PREVIEW, protect_content=True)
                 try:
+                    ref_img = None
+                    if row["media_kind"] == "photo":
+                        if row["media_bytes"]:
+                            ext_guess = post_images.image_suffix(row["media_bytes"]) or row["media_ext"] or "jpg"
+                            if len(row["media_bytes"]) <= post_images.MAX_IMAGE:
+                                ref_img = (row["media_bytes"], ext_guess)
+                        elif row["media_file_id"]:
+                            ref_img = await download_telegram_photo(query.bot, row["media_file_id"])
                     img_bytes, ext = await x_to_telegram.generate_cover_image(
                         control.db, row["x_text"], row["telegram_fa"], row["source_url"],
+                        reference_image=ref_img,
                     )
                     x_to_telegram.update_draft_media(
                         control.db, query.from_user.id, draft_id,

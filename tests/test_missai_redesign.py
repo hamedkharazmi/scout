@@ -946,8 +946,9 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                             "telegram_fa": "🔥 ابزار کاملاً رایگان تولید ویدیو بدون کارت بانکی\n\n🔹 نسخه کوتاه‌تر و مستقیم‌تر\n\nشما امتحانش کردید؟\n\n#هوش_مصنوعی #ابزار_رایگان"
                         }, Usage()
 
-                    async def generate_image(self, prompt, max_bytes=None):
+                    async def generate_image(self, prompt, max_bytes=None, reference_image=None):
                         self.last_prompt = prompt
+                        self.last_ref = reference_image
                         return b"\x89PNG\r\n\x1a\nFAKEPNG", Usage()
 
                 dummy = DummyReviseAndImageCodex()
@@ -960,10 +961,14 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
 
                 img_bytes, ext = await x_to_telegram.generate_cover_image(
                     db, "LoreMotion free AI video", revised, "https://loremotion.com/", provider=dummy,
+                    reference_image=(b"\x89PNG\r\n\x1a\nLOGO", "png"),
+                    extra_note="Put the LoreMotion logo cleanly in the center",
                 )
                 self.assertEqual(ext, "png")
                 self.assertTrue(img_bytes.startswith(b"\x89PNG"))
                 self.assertIn("LoreMotion", dummy.last_prompt)
+                self.assertIn("Put the LoreMotion logo", dummy.last_prompt)
+                self.assertEqual(dummy.last_ref, (b"\x89PNG\r\n\x1a\nLOGO", "png"))
                 self.assertIn("MISS AI", dummy.last_prompt)
 
                 # Replacing media on an existing draft swaps file_id for generated image bytes cleanly

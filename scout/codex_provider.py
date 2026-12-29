@@ -135,33 +135,63 @@ class CodexProvider:
             raise ScoutError("Use cached or live search and a bounded public topic.")
         return await self._request(None, SEARCH_INSTRUCTIONS + "\n" + json.dumps({"topic": topic}), search_mode=mode)
 
-    async def generate_image(self, prompt: str, *, max_bytes: int = 5 * 1024 * 1024) -> tuple[bytes, Usage]:
+    async def generate_image(
+        self,
+        prompt: str,
+        *,
+        max_bytes: int = 5 * 1024 * 1024,
+        reference_image: tuple[bytes, str] | None = None,
+    ) -> tuple[bytes, Usage]:
         if self.gate is None:
-            return await self._execute_image_request(prompt, max_bytes=max_bytes)
+            return await self._execute_image_request(prompt, max_bytes=max_bytes, reference_image=reference_image)
         async with self.gate.call(self) as descriptor:
             self.call_lock = descriptor
             try:
-                return await self._execute_image_request(prompt, max_bytes=max_bytes)
+                return await self._execute_image_request(prompt, max_bytes=max_bytes, reference_image=reference_image)
             finally:
                 self.call_lock = None
 
-    async def _execute_image_request(self, prompt: str, *, max_bytes: int) -> tuple[bytes, Usage]:
+    async def _execute_image_request(
+        self,
+        prompt: str,
+        *,
+        max_bytes: int,
+        reference_image: tuple[bytes, str] | None = None,
+    ) -> tuple[bytes, Usage]:
         await self.verify_installation()
         disabled = [feature for feature in DISABLED_FEATURES if feature not in ("image_generation", "view_image")]
+        ref_guidance = ""
+        if reference_image is not None:
+            ref_guidance = (
+                "A visual reference image is attached. Inspect it carefully and faithfully incorporate the real app/product "
+                "logo, icon, or brand visual identity shown in the reference into the new horizontal 16:9 Miss AI editorial cover "
+                "(do not invent a fake logo or copy messy screenshot clutter). "
+            )
         instructions = (
             "Use the built-in image_generation tool to generate exactly one horizontal 16:9 editorial cover image matching the brief below. "
-            "Do not run shell commands, do not read or write workspace files, and do not add stock watermarks.\n\n"
+            + ref_guidance
+            + "Do not run shell commands, do not read or write workspace files, and do not add stock watermarks.\n\n"
             + prompt
         )
         with tempfile.TemporaryDirectory(prefix="scout-codex-img-") as directory:
             root = Path(directory)
             image_dir = root / "generated_images"
             image_dir.mkdir(mode=0o700)
+            image_flags = []
+            if reference_image is not None:
+                ref_bytes, ref_ext = reference_image
+                ext = ref_ext.lower().lstrip(".")
+                if ext not in ("png", "jpg", "jpeg", "webp"):
+                    ext = "png"
+                ref_path = root / f"reference.{ext}"
+                ref_path.write_bytes(ref_bytes)
+                image_flags = ["--image", f"/work/reference.{ext}"]
             command = [
                 "--no-daemon",
                 "--enable", "image_generation",
                 *[part for feature in disabled for part in ("--disable", feature)],
                 "exec", "--ignore-user-config", "--skip-git-repo-check",
+                *image_flags,
                 *[part for setting in CONFIG for part in ("-c", setting)],
                 "--json", "-",
             ]

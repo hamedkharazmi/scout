@@ -339,7 +339,7 @@ async def revise_with_codex(db, x_text, current_telegram_fa, instruction, source
     return text
 
 
-def _cover_prompt(x_text, telegram_fa, source_url=None):
+def _cover_prompt(x_text, telegram_fa, source_url=None, extra_note=None):
     host = (urlsplit(source_url).hostname or "").removeprefix("www.") if source_url else ""
     latin_terms = []
     for match in re.finditer(r"\b[A-Za-z][A-Za-z0-9._+-]{2,28}\b", f"{x_text or ''} {telegram_fa or ''}"):
@@ -356,15 +356,21 @@ def _cover_prompt(x_text, telegram_fa, source_url=None):
         parts.append("Source domain: " + host)
     parts.append("Topic brief: " + headline)
     parts.append("Post context: " + _strip_urls(x_text or telegram_fa)[:400])
+    if extra_note and extra_note.strip():
+        parts.append("Operator visual/logo instructions: " + extra_note.strip()[:300])
     return "\n".join(parts)
 
 
-async def generate_cover_image(db, x_text, telegram_fa, source_url=None, *, provider=None):
-    prompt = _cover_prompt(x_text, telegram_fa, source_url)
+async def generate_cover_image(
+    db, x_text, telegram_fa, source_url=None, *, provider=None, reference_image=None, extra_note=None
+):
+    prompt = _cover_prompt(x_text, telegram_fa, source_url, extra_note=extra_note)
     try:
-        data, _ = await _run_codex_with_retry(
-            db, lambda p: p.generate_image(prompt, max_bytes=post_images.MAX_IMAGE), provider=provider, timeout=150,
-        )
+        if reference_image is not None:
+            action = lambda p: p.generate_image(prompt, max_bytes=post_images.MAX_IMAGE, reference_image=reference_image)
+        else:
+            action = lambda p: p.generate_image(prompt, max_bytes=post_images.MAX_IMAGE)
+        data, _ = await _run_codex_with_retry(db, action, provider=provider, timeout=150)
     except ProviderError as err:
         raise ScoutError(str(err)) from None
     ext = post_images.image_suffix(data) if data else None
