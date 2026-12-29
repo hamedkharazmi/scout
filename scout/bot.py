@@ -20,7 +20,7 @@ from aiogram.types import ForceReply, BotCommand, BotCommandScopeChat, MessageEn
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message, Update
 from aiogram.utils.token import TokenValidationError
 
-from . import inbox, draft_requests, post_desk, bot_sources, channel_posts, bot_strategy, strategy, publication_history, post_images, x_to_telegram
+from . import inbox, draft_requests, post_desk, bot_sources, channel_posts, bot_strategy, strategy, publication_history, post_images, x_to_telegram, scheduled_posts
 from .bot_access import Team, TEAM_INPUT, owner_context, role_context, operator, permitted, target
 from .bot_language import language, language_context, tr, translated_error
 from .control import HEARTBEAT_STALE_AFTER, transaction
@@ -1795,8 +1795,14 @@ def ready_page(control, owner, platform=None):
                       f"ready:{target}") for target in ("X", "Telegram")])
         if not cards:
             lines.append(tr("Verified drafts will appear here after a writing batch."))
-        rows.append([("Saved posts", "box:saved:0"), ("Published posts", "published:0")])
-        rows.append([("Create X draft","input:x_new"),("My X drafts","x_drafts:0")])
+        sched_count = scheduled_posts.count_scheduled(control.db) if operator() else 0
+        if operator():
+            sched_label = f"{tr('📅 Scheduled queue')} · {sched_count}" if sched_count else tr("📅 Scheduled queue")
+            rows.append([(sched_label, "sched_list"), ("Published posts", "published:0")])
+            rows.append([("Saved posts", "box:saved:0"), ("Create X draft", "input:x_new"), ("My X drafts", "x_drafts:0")])
+        else:
+            rows.append([("Saved posts", "box:saved:0"), ("Published posts", "published:0")])
+            rows.append([("Create X draft","input:x_new"),("My X drafts","x_drafts:0")])
     if operator():
         calls, cap, blocker = review_budget(control, time.time())
         lines.append(tr("Codex today · {0}/{1} UTC", calls, cap or "∞"))
@@ -1832,9 +1838,11 @@ def x2tg_preview_keyboard(row):
     rows = []
     if row["source_url"]:
         rows.append([("🚀 Publish + link", f"x2tg_pub:{draft_id}:src")])
-        rows.append([("🚀 Publish (no link)", f"x2tg_pub:{draft_id}:nosrc")])
+        rows.append([("🚀 Publish (no link)", f"x2tg_pub:{draft_id}:nosrc"),
+                     ("⏰ Schedule publish", f"sched_pick:x2tg:{draft_id}:fa:auto:src")])
     else:
-        rows.append([("🚀 Publish to @TheMissAI", f"x2tg_pub:{draft_id}:nosrc")])
+        rows.append([("🚀 Publish to @TheMissAI", f"x2tg_pub:{draft_id}:nosrc"),
+                     ("⏰ Schedule publish", f"sched_pick:x2tg:{draft_id}:fa:auto:nosrc")])
     rows.append([("💬 Ask Codex to revise", f"input:x2tg_revise:{draft_id}")])
     rows.append([("🎨 Generate image", f"x2tg_img:{draft_id}"), ("🖼 Image with logo/ref", f"input:x2tg_ref_img:{draft_id}")])
     rows.append([("🔁 Regenerate", f"x2tg_regen:{draft_id}"), ("✏️ Edit text", f"input:x2tg_edit:{draft_id}")])
@@ -2711,8 +2719,11 @@ def image_page(control, actor, job, locale):
         rows.append([("👁 View image", f"image_view:{job}:{locale}:{token}")])
     if post_images.configured():
         if state not in ("queued","running"):
-            rows.append([("🔄 Regenerate image" if state == "ready" else "🎨 Generate image",
-                          f"image_make:{job}:{locale}:{token}")])
+            img_row = [("🔄 Regenerate image" if state == "ready" else "🎨 Generate image",
+                        f"image_make:{job}:{locale}:{token}")]
+            if post_images.codex_configured():
+                img_row.append(("🖼 Image with logo/ref", f"input:ready_ref_img:{job}:{locale}"))
+            rows.append(img_row)
         enabled = post_images.automatic(control.db)
         rows.append([("Pause automatic images" if enabled else "Enable automatic images",
                       f"image_auto:{job}:{locale}:{int(not enabled)}")])
@@ -2721,6 +2732,59 @@ def image_page(control, actor, job, locale):
     lines.append(tr("Generated illustration · Review before use. Active image cache · seven days."))
     rows.extend([[('Refresh', f'image_page:{job}:{locale}'), ('Back to post', f'posts:Telegram:{job}:{locale}')], [('Menu','home')]])
     return "\n".join(lines), keyboard(rows)
+
+
+def schedule_picker_page(kind, target_id, locale, media_mode, src_mode):
+    slots = [
+        ("⏱ +2h", "in_2h"),
+        ("⏱ +4h", "in_4h"),
+        ("☀️ 11:00 Tehran", "t_11"),
+        ("🌆 18:00 Tehran", "t_18"),
+        ("🌙 21:00 Tehran", "t_21"),
+    ]
+    lines = [tr("⏰ Schedule publication to @TheMissAI"), tr("Choose when Scout should automatically publish this approved post:")]
+    rows = []
+    for label, key in slots:
+        _, tehran_str = scheduled_posts.compute_slot(key)
+        rows.append([(f"{tr(label)} ({tehran_str.split(' ')[1]})",
+                      f"sched_set:{kind}:{target_id}:{locale}:{media_mode}:{src_mode}:{key}")])
+    back = f"posts:Telegram:{target_id}:{locale}" if kind == "ready" else f"x2tg_view:{target_id}"
+    rows.append([("Cancel", back), ("📅 Scheduled queue", "sched_list")])
+    return "\n\n".join(lines), keyboard(rows)
+
+
+def scheduled_queue_page(control, owner):
+    items = scheduled_posts.list_scheduled(control.db)
+    lines = [tr("📅 Scheduled queue · @TheMissAI")]
+    rows = []
+    for item in items:
+        title = clean_text(scheduled_posts.describe_item(control.db, item), 40)
+        when = scheduled_posts.format_tehran(item["publish_at"])
+        badge = "🔁" if item["kind"] == "x2tg" else "✍️"
+        lines.append(f"{badge} {title}\n⏰ {when}")
+        rows.append([(f"⏰ {when.split(' ')[1]} · {title[:26]}", f"sched_item:{item['id']}")])
+    if not items:
+        lines.append(tr("No posts scheduled yet. Open any Telegram preview and tap Schedule publish."))
+    rows.append([("✍️ Ready posts", "desk"), ("Menu", "home")])
+    return "\n\n".join(lines), keyboard(rows)
+
+
+def scheduled_item_page(control, sched_id):
+    scheduled_posts.initialize(control.db)
+    item = control.db.execute("SELECT * FROM scheduled_channel_posts WHERE id=?", (sched_id,)).fetchone()
+    if not item or item["state"] != "scheduled":
+        raise ScoutError(tr("This scheduled post is no longer pending."))
+    title = clean_text(scheduled_posts.describe_item(control.db, item), 80)
+    when = scheduled_posts.format_tehran(item["publish_at"])
+    lines = [
+        tr("⏰ Scheduled post #{0}", sched_id),
+        title,
+        tr("Publish time · {0}", when),
+    ]
+    return "\n\n".join(lines), keyboard([
+        [("🚀 Publish now", f"sched_now:{sched_id}"), ("❌ Cancel schedule", f"sched_cancel:{sched_id}")],
+        [("📅 Scheduled queue", "sched_list"), ("Menu", "home")],
+    ])
 
 
 def callback_view(control, data: str, *, user_id=None, request_key=None):
@@ -2992,11 +3056,53 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         buttons.inline_keyboard.append([InlineKeyboardButton(text=tr("Copy command"),
             copy_text={"text": f"/revise {match[1]} {match[2]} "})])
         return body, buttons
+    if data == "sched_list":
+        if not operator():
+            raise ValueError
+        return scheduled_queue_page(control, user_id)
+    if match := re.fullmatch(r"sched_item:(\d+)", data):
+        if not operator():
+            raise ValueError
+        return scheduled_item_page(control, positive(match[1]))
+    if match := re.fullmatch(r"sched_cancel:(\d+)", data):
+        if not operator():
+            raise ValueError
+        scheduled_posts.cancel(control.db, user_id, positive(match[1]))
+        return scheduled_queue_page(control, user_id)
+    if match := re.fullmatch(r"sched_pick:(ready|x2tg):(\d+):(en|fa):(img|txt|auto):(src|nosrc)", data):
+        if not operator():
+            raise ValueError
+        return schedule_picker_page(match[1], positive(match[2]), match[3], match[4], match[5])
+    if match := re.fullmatch(r"sched_set:(ready|x2tg):(\d+):(en|fa):(img|txt|auto):(src|nosrc):(in_2h|in_4h|t_11|t_18|t_21)", data):
+        if not operator():
+            raise ValueError
+        kind, tid, locale, media_mode, src_mode, slot_key = (
+            match[1], positive(match[2]), match[3], match[4], match[5], match[6],
+        )
+        publish_at, when_str = scheduled_posts.compute_slot(slot_key)
+        if kind == "ready":
+            scheduled_posts.schedule_ready(
+                control.db, user_id, tid, locale,
+                with_image=(media_mode == "img"),
+                include_source=(src_mode == "src"),
+                publish_at=publish_at,
+            )
+        else:
+            scheduled_posts.schedule_x2tg(
+                control.db, user_id, tid,
+                include_source=(src_mode == "src"),
+                publish_at=publish_at,
+            )
+        return tr("✅ Scheduled for {0}\n\nScout will publish this post to @TheMissAI automatically.", when_str), keyboard([
+            [("📅 Scheduled queue", "sched_list"), ("✍️ Ready posts", "desk")],
+            [("Menu", "home")],
+        ])
     if match := re.fullmatch(r"previewtg:(\d+):(en|fa)", data):
         _, channel, text, token = channel_posts.preview(control.db, user_id, positive(match[1]), match[2])
         return text, keyboard([
             [(tr("Approve and publish to {0}", channel), f"sendtg:{match[1]}:{match[2]}:{token}")],
-            [(tr("Publish without source link"), f"sendtg:{match[1]}:{match[2]}:{token}:txt:nosrc")],
+            [(tr("Publish without source link"), f"sendtg:{match[1]}:{match[2]}:{token}:txt:nosrc"),
+             ("⏰ Schedule publish", f"sched_pick:ready:{match[1]}:{match[2]}:txt:src")],
             [("Cancel", f"posts:Telegram:{match[1]}:{match[2]}")],
         ])
     if match := re.fullmatch(r"request:(view|use|discard):(\d+)", data):
@@ -3762,6 +3868,39 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
             media_kind, file_id = "photo", message.photo[-1].file_id
         else:
             media_kind, file_id = "video", message.video.file_id
+        if match := re.fullmatch(r"ready_ref_img:(\d+):(en|fa)", field):
+            if not message.photo:
+                await message.answer(tr("Please send a photo (logo or screenshot), not a video."),
+                                     link_preview_options=NO_PREVIEW, protect_content=True)
+                return
+            with control.db:
+                control.db.execute("DELETE FROM strategy_replies WHERE owner=?", (owner,))
+            await message.answer(tr("🎨 Generating a Miss AI cover image with your reference (takes ~20–40s)..."),
+                                 link_preview_options=NO_PREVIEW, protect_content=True)
+            try:
+                job_num, locale = positive(match[1]), match[2]
+                ref_img = await download_telegram_photo(message.bot, file_id)
+                if not ref_img:
+                    raise ScoutError(tr("Could not read that reference image. Send a standard PNG or JPG photo."))
+                img_bytes, ext = await post_images.generate_with_reference(
+                    control.db, owner, job_num, ref_img[0], ref_img[1],
+                    extra_note=(message.caption or "").strip(),
+                )
+                await message.answer_photo(
+                    BufferedInputFile(img_bytes, filename=f"miss-ai-{job_num}.{ext}"),
+                    caption=tr("🎨 Cover ready · Report #{0}", job_num),
+                    reply_markup=keyboard([
+                        [("Preview publication", f"previewtg:{job_num}:{locale}"),
+                         ("🎨 Post image", f"image_page:{job_num}:{locale}")],
+                        [("✍️ Back to post", f"posts:Telegram:{job_num}:{locale}"), ("Menu", "home")],
+                    ]),
+                    protect_content=True,
+                )
+            except (ScoutError, ValueError) as error:
+                body = translated_error(error) if isinstance(error, ScoutError) else tr("Image generation did not return a valid image. Try again.")
+                await message.answer(body, reply_markup=keyboard([[("✍️ Ready posts", "desk"), ("Menu", "home")]]),
+                                     link_preview_options=NO_PREVIEW, protect_content=True)
+            return
         if match := re.fullmatch(r"x2tg_ref_img:(\d+)", field):
             if not message.photo:
                 await message.answer(tr("Please send a photo (logo or screenshot), not a video."),
@@ -3968,6 +4107,10 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 elif match := re.fullmatch(r"x2tg_media:(\d+)", field):
                     x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
                     prompt = tr("Send the photo or video you want to attach to this Telegram post.")
+                elif match := re.fullmatch(r"ready_ref_img:(\d+):(en|fa)", field):
+                    post_images.initialize(control.db)
+                    post_images.context(control.db, query.from_user.id, positive(match[1]))
+                    prompt = tr("Send the app logo or reference photo right here (you can also add a short caption with visual instructions).")
                 elif match := re.fullmatch(r"x2tg_ref_img:(\d+)", field):
                     x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
                     prompt = tr("Send the app logo or reference photo right here (you can also add a short caption with visual instructions).")
@@ -4010,6 +4153,21 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 body, buttons = request_page(control, query.from_user.id, number, "view")
                 await message.answer(body, reply_markup=buttons, link_preview_options=NO_PREVIEW,
                                      protect_content=True, **typography(body, buttons))
+                return
+            if match := re.fullmatch(r"sched_now:(\d+)", data):
+                if not operator():
+                    raise ValueError
+                outcome = await scheduled_posts.publish_one(query.bot, control.db, allowed, force_id=positive(match[1]))
+                if not outcome:
+                    raise ScoutError(tr("This scheduled post is no longer pending."))
+                _, ok, detail, title = outcome
+                body = (tr("✅ Published to @TheMissAI") + "\n" + detail) if ok else (tr("⚠️ Scheduled publish failed") + f"\n{title}\n{detail}")
+                await message.answer(
+                    body,
+                    reply_markup=keyboard([[("📅 Scheduled queue", "sched_list"), ("Menu", "home")]]),
+                    link_preview_options=NO_PREVIEW,
+                )
+                await query.answer()
                 return
             if match := re.fullmatch(r"x2tg_view:(\d+)", data):
                 row = x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
@@ -4105,7 +4263,8 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     img_bytes, suffix = photo
                     preview_kb = keyboard([
                         [(tr("🖼 Publish with image + link"), f"sendtg:{job_num}:{locale}:{token}:img:src")],
-                        [(tr("🖼 Publish with image (no link)"), f"sendtg:{job_num}:{locale}:{token}:img:nosrc")],
+                        [(tr("🖼 Publish with image (no link)"), f"sendtg:{job_num}:{locale}:{token}:img:nosrc"),
+                         ("⏰ Schedule publish", f"sched_pick:ready:{job_num}:{locale}:img:src")],
                         [(tr("📝 Text only + link"), f"sendtg:{job_num}:{locale}:{token}:txt:src"),
                          (tr("📝 Text only (no link)"), f"sendtg:{job_num}:{locale}:{token}:txt:nosrc")],
                         [("Cancel", f"posts:Telegram:{job_num}:{locale}")],
@@ -4237,8 +4396,57 @@ async def send_notifications(bot, control, allowed):
     recommendations = Recommendations(control.db)
     team = Team(control.db)
     inbox.initialize(control.db)
+    scheduled_posts.initialize(control.db)
     owner_context.set(allowed)
+    last_news_check = 0.0
     while True:
+        # 1. Execute any due scheduled @TheMissAI posts
+        try:
+            due = await scheduled_posts.publish_one(bot, control.db, allowed)
+            if due:
+                owner, ok, detail, title = due
+                with language_context(control, owner):
+                    msg = (
+                        tr("✅ Scheduled post published to @TheMissAI") + f"\n{clean_text(title, 80)}\n{detail}"
+                        if ok else
+                        tr("⚠️ Scheduled publish failed") + f"\n{clean_text(title, 80)}\n{detail}"
+                    )
+                    try:
+                        await bot.send_message(
+                            owner, msg,
+                            reply_markup=keyboard([[("📅 Scheduled queue", "sched_list"), ("✍️ Ready posts", "desk")]]),
+                            link_preview_options=NO_PREVIEW,
+                        )
+                    except (TelegramAPIError, OSError, TimeoutError):
+                        pass
+        except Exception as error:
+            logging.getLogger(__name__).warning("Scheduled publisher tick error: %s", type(error).__name__)
+        # 2. Proactive push alerts for freshly written breaking AI news & time-limited promos
+        if time.time() - last_news_check >= 15:
+            last_news_check = time.time()
+            try:
+                alert = scheduled_posts.claim_news_alert(control.db, allowed)
+                if alert:
+                    targets = sorted(allowed | team.admins())
+                    for uid in targets:
+                        if uid not in allowed and not team.eligible("report", alert["job_id"]):
+                            continue
+                        with language_context(control, uid):
+                            header = (
+                                tr("📰 Breaking AI news draft ready")
+                                if alert["kind"] == "news" else
+                                tr("⚡ Time-limited AI offer draft ready")
+                            )
+                            body = f"{header}\n\n{clean_text(alert['title'], 120)}\n\n{alert['preview']}"
+                            kb = keyboard([
+                                [("👁 Open post", f"posts:Telegram:{alert['job_id']}:fa"), ("📰 News", "ready:News")],
+                            ])
+                            try:
+                                await bot.send_message(uid, body, reply_markup=kb, link_preview_options=NO_PREVIEW, protect_content=True)
+                            except (TelegramAPIError, OSError, TimeoutError):
+                                pass
+            except Exception as error:
+                logging.getLogger(__name__).warning("News alert tick error: %s", type(error).__name__)
         notice = inbox.claim(control.db, allowed | team.admins())
         if notice:
             token = role_context.set(team.role(notice.user_id, allowed))
@@ -4301,6 +4509,7 @@ async def run_bot(control):
             raise ScoutError("This bot has an active webhook. Configure a dedicated polling bot.")
         post_desk.initialize(control.db)
         x_to_telegram.initialize(control.db)
+        scheduled_posts.recover(control.db)
         Drafts(control.db)
         publication_history.initialize(control.db)
         dp = make_dispatcher(control, identity.id, allowed)

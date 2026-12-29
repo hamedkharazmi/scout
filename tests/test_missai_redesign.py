@@ -1004,3 +1004,162 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                 req_row = draft_requests.request_for(db, 123, req_id)
                 self.assertEqual(req_row["state"], "proposal")
                 self.assertIn("لپ‌تاپ معمولی", req_row["result"])
+
+    async def test_phase1_and_phase2_upgrades(self):
+        import os
+        import time
+        from datetime import UTC, datetime, timedelta
+        from unittest.mock import patch
+        from scout import channel_posts, post_desk, post_images, scheduled_posts, x_to_telegram
+        from scout.bot_access import owner_context
+        from scout.providers import Evaluation, Usage
+        from scout.recommendations import Recommendations
+        from scout.store import Channel, Post
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with open_store(Path(tmp) / "scout.sqlite3") as store:
+                db = store.db
+                post_desk.initialize(db)
+                post_images.initialize(db)
+                x_to_telegram.initialize(db)
+                scheduled_posts.initialize(db)
+                store.editorial.set_enabled(True)
+                store.editorial.update_rule("priorities", "Useful AI tools and launches.")
+                store.investigation.set_enabled(True)
+                now = datetime.now(UTC)
+
+                # 1. Unlock authorized_telegram into post_desk.ready_reports (active grant) + dedupe same URL
+                ch = Channel(9001, "Approved AI Channel", "approved_ai")
+                store.select_source(ch, 0)
+                store.telegram_intake.authorize(ch.id, "Author grant", now - timedelta(days=2), now + timedelta(days=5), now + timedelta(days=6))
+                store.save_posts([
+                    Post(ch.id, 1, now + timedelta(seconds=10), "LocalMaxxer open-source local AI", "https://t.me/approved_ai/1", ("https://github.com/LocalMaxxer/LocalMaxxer",), None),
+                    Post(ch.id, 2, now + timedelta(seconds=12), "LocalMaxxer duplicate post", "https://t.me/approved_ai/2", ("https://github.com/LocalMaxxer/LocalMaxxer",), None),
+                ], managed_channel=ch.id, notify=False)
+                self.assertEqual(store.telegram_intake.admit(store.editorial), 2)
+                work_items = store.editorial.claim_batch("mock", 10, 0, flush=True)
+                self.assertEqual(len(work_items), 2)
+                ev_obj = Evaluation(
+                    92, 90, 88, "news", "LocalMaxxer launch.", ["Great"], ["Open source"], "investigate",
+                )
+                store.editorial.finish_batch(work_items, {w.id: ev_obj for w in work_items}, {}, Usage(), 10)
+                e_jobs = [w.id for w in work_items]
+                outbox = Recommendations(db)
+                outbox.subscribe(123, True)
+                inv_ids = []
+                for eid in e_jobs:
+                    jid, _ = store.investigation.request_editorial(eid, f"k:{eid}")
+                    inv_ids.append(jid)
+                    work = store.investigation.take("mock")
+                    url = "https://github.com/LocalMaxxer/LocalMaxxer"
+                    rep = {
+                        "next_action": "review",
+                        "summary": "LocalMaxxer is open-source.",
+                        "practical_value": "Free local tool.",
+                        "limitations": [],
+                        "questions": [],
+                        "incomplete": False,
+                        "claims": [{
+                            "text": "LocalMaxxer is open-source.",
+                            "status": "supported",
+                            "reason": "Confirmed on GitHub.",
+                            "evidence": [{"url": url, "kind": "official", "quote": "LocalMaxxer is an open source tool.", "relation": "support", "current": True, "approved_match_rule": True, "checked_at": now.isoformat()}],
+                        }],
+                    }
+                    store.investigation.complete(work, rep, 10)
+                    rec = outbox.claim({123})
+                    if rec:
+                        outbox.finish(rec.id, "sent")
+
+                # Both owner 123 and second owner 456 see the authorized_telegram post, deduplicated from 2 -> 1!
+                tok = owner_context.set(frozenset({123, 456}))
+                try:
+                    ready_for_owner2 = post_desk.ready_reports(db, 456)
+                    self.assertEqual(len(ready_for_owner2), 1)
+                    kept_job = ready_for_owner2[0][0]["id"]
+
+                    copy_payload = {
+                        "title": "خبر تازه LocalMaxxer",
+                        "summary": "خلاصه خبر.",
+                        "benefit": "کاربرد عملی.",
+                        "caveats": "نیاز به تست.",
+                        "claims": [{"text": "متن‌باز است.", "reason": "تأیید رسمی."}],
+                        "fa": "🔥 ابزار رایگان LocalMaxxer منتشر شد",
+                        "en": "🔥 Free LocalMaxxer just launched",
+                        "telegram_fa": "📰 خبر | ابزار متن‌باز و رایگان LocalMaxxer منتشر شد\n\n🔹 اجرای کامل روی سیستم شخصی بدون هزینه\n\n#هوش_مصنوعی #ابزار_رایگان",
+                        "telegram_en": "📰 News | Free open-source LocalMaxxer launched\n\n🔹 Runs locally for free\n\n#AI",
+                    }
+                    with db:
+                        db.execute(
+                            "INSERT INTO bot_post_copies(job_id,requested_at,result,attempted_at) VALUES (?,?,?,?)",
+                            (kept_job, time.time(), json.dumps(copy_payload, ensure_ascii=False), time.time()),
+                        )
+
+                    # 2. Breaking news alert claims once and does not repeat
+                    alert1 = scheduled_posts.claim_news_alert(db, frozenset({123, 456}))
+                    self.assertIsNotNone(alert1)
+                    self.assertEqual(alert1["job_id"], kept_job)
+                    self.assertEqual(alert1["kind"], "news")
+                    self.assertIsNone(scheduled_posts.claim_news_alert(db, frozenset({123, 456})))
+
+                    # 3. Ready-post cover image with reference logo
+                    class DummyRefCodex:
+                        async def generate_image(self, prompt, max_bytes=None, reference_image=None):
+                            self.ref = reference_image
+                            self.prompt = prompt
+                            return b"\x89PNG\r\n\x1a\nREADYCOVER", Usage()
+
+                    ref_provider = DummyRefCodex()
+                    img, ext = await post_images.generate_with_reference(
+                        db, 456, kept_job, b"\x89PNG\r\n\x1a\nLOGO", "png", "Keep logo minimal", provider=ref_provider,
+                    )
+                    self.assertEqual(ext, "png")
+                    self.assertEqual(ref_provider.ref, (b"\x89PNG\r\n\x1a\nLOGO", "png"))
+                    self.assertIn("Keep logo minimal", ref_provider.prompt)
+                    self.assertEqual(post_images.view(db, 456, kept_job)[0], "ready")
+
+                    # 4. Schedule Ready post (with image) + publish_one publishes with zero reply_markup & prunes image bytes
+                    sent_photos = []
+                    class DummyMsg:
+                        message_id = 777
+                    class DummyBot:
+                        async def send_photo(self, chat_id, photo, **kwargs):
+                            sent_photos.append((chat_id, kwargs))
+                            return DummyMsg()
+                        async def send_message(self, chat_id, text, **kwargs):
+                            return DummyMsg()
+
+                    with patch.dict(os.environ, {"SCOUT_PUBLIC_CHANNEL_ID": "-1003508934406"}):
+                        sched_id = scheduled_posts.schedule_ready(
+                            db, 456, kept_job, "fa", with_image=True, include_source=True, publish_at=time.time() - 5,
+                        )
+                        self.assertEqual(scheduled_posts.count_scheduled(db), 1)
+                        outcome = await scheduled_posts.publish_one(DummyBot(), db, frozenset({123, 456}))
+                        self.assertIsNotNone(outcome)
+                        owner_out, ok_out, url_out, _ = outcome
+                        self.assertTrue(ok_out)
+                        self.assertEqual(owner_out, 456)
+                        self.assertEqual(url_out, "https://t.me/c/3508934406/777")
+                        self.assertEqual(len(sent_photos), 1)
+                        self.assertNotIn("reply_markup", sent_photos[0][1])
+
+                    # 5. post_images.prune clears image bytes for already-published channel posts!
+                    with db:
+                        post_images.prune(db, time.time())
+                    img_row = db.execute("SELECT state, image FROM bot_post_images WHERE job=?", (kept_job,)).fetchone()
+                    self.assertEqual(img_row["state"], "expired")
+                    self.assertIsNone(img_row["image"])
+
+                    # 6. x_to_telegram.publish_draft clears media_bytes after publishing!
+                    did = x_to_telegram.save_draft(
+                        db, 456, x_text="Free AI tool",
+                        telegram_fa="🔥 ابزار رایگان هوش مصنوعی\n\n🔹 تست خودکار\n\n#هوش_مصنوعی",
+                        media_kind="photo", media_bytes=b"\xff\xd8\xffFAKEJPG", media_ext="jpg",
+                    )
+                    with patch.dict(os.environ, {"SCOUT_PUBLIC_CHANNEL_ID": "-1003508934406"}):
+                        await x_to_telegram.publish_draft(DummyBot(), db, 456, did, include_source=False)
+                    after_x2tg = db.execute("SELECT state, media_bytes FROM x_to_telegram_drafts WHERE id=?", (did,)).fetchone()
+                    self.assertEqual(after_x2tg["state"], "published")
+                    self.assertIsNone(after_x2tg["media_bytes"])
+                finally:
+                    owner_context.reset(tok)

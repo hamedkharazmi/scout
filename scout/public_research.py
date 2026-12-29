@@ -25,7 +25,7 @@ DEFAULT_ALLOWED_HOSTS = frozenset({
     "huggingface.co", "anthropic.com", "www.anthropic.com", "docs.anthropic.com", "claude.ai",
     "blog.google", "ai.google.dev", "deepmind.google", "ai.studio", "aistudio.google.com", "antigravity.google",
     "deepseek.com", "www.deepseek.com", "api-docs.deepseek.com", "platform.deepseek.com",
-    "kimi.ai", "www.kimi.com", "platform.moonshot.ai",
+    "kimi.ai", "www.kimi.com", "platform.kimi.ai", "platform.moonshot.ai",
     "qwen.ai", "qwenlm.github.io", "modelscope.cn", "modelscope.ai",
     "z.ai", "workbuddy.ai", "unsloth.ai", "platform.liquidinteractive.ai",
     "mistral.ai", "docs.mistral.ai",

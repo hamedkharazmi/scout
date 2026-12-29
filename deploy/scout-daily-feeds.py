@@ -28,7 +28,7 @@ from scout.investigation_cli import read_json
 from scout.local import ScoutError, exclusive_use
 from scout.operations import Operations, QueueFull, utc_start, scheduled_activity
 from scout.providers import BatchItem, ProviderError, valid_evaluation
-from scout.project_discovery import METADATA_FEEDS, ProjectDiscovery, load_catalog as project_catalog
+from scout.project_discovery import METADATA_FEEDS, ProjectDiscovery, load_catalog as project_catalog, repository_url
 from scout.project_self_review import ProjectDocuments
 from scout.public_research import DEFAULT_ALLOWED_HOSTS
 from scout.research import read_candidate, ResearchFailure, Source
@@ -153,16 +153,26 @@ def is_duplicate_topic(db, title, now):
     tokens = topic_tokens(title)
     if len(tokens) < 2:
         return False
-    rows = db.execute(
-        "SELECT title FROM feed_occurrences WHERE eligible_grant IS NOT NULL AND collected_at>=?",
-        (now - DEDUP_WINDOW_SECONDS,),
-    ).fetchall()
-    for (existing,) in rows:
-        other = topic_tokens(existing)
+    rows = [
+        r[0] for r in db.execute(
+            "SELECT title FROM feed_occurrences WHERE eligible_grant IS NOT NULL AND collected_at>=?",
+            (now - DEDUP_WINDOW_SECONDS,),
+        ).fetchall()
+    ]
+    rows.extend(
+        r[0] for r in db.execute(
+            """SELECT i.name FROM editorial_inputs i
+               JOIN editorial_jobs j ON j.input_id=i.id
+               WHERE j.enqueued_at>=? AND j.state<>'filtered'""",
+            (now - 3 * 86400,),
+        ).fetchall()
+    )
+    for existing in rows:
+        other = topic_tokens(re.sub(r"^\[(Both|X|Telegram)\]\s*", "", existing or ""))
         if len(other) < 2:
             continue
         shared = tokens & other
-        if len(shared) >= 2 and len(shared) / min(len(tokens), len(other)) >= 0.6:
+        if len(shared) >= 2 and len(shared) / min(len(tokens), len(other)) >= 0.65:
             return True
     return False
 
@@ -799,6 +809,37 @@ class ScheduledReview:
         )
         if row["feed"] in (AI_FREE, "telegram", "x", "operator") or row["feed"] in PUBLISHER_FEEDS:
             official = list(trusted_sources)
+            if row["feed"] == "telegram":
+                raw_links = self.db.execute(
+                    """SELECT tp.links_json FROM telegram_ai_posts tap
+                       JOIN editorial_jobs e ON e.input_id=tap.input_id
+                       JOIN telegram_posts tp USING(channel_id,message_id)
+                       WHERE e.id=?""",
+                    (row["editorial_id"],),
+                ).fetchone()
+                if raw_links and raw_links[0]:
+                    try:
+                        links = json.loads(raw_links[0])
+                    except (TypeError, ValueError):
+                        links = []
+                    extracted = []
+                    for raw_url in links:
+                        if not isinstance(raw_url, str) or not raw_url.startswith("https://"):
+                            continue
+                        if re.search(r"\.(?:dmg|exe|msi|zip|tar\.gz|tgz|whl|apk|ipa|mp4|mov|png|jpe?g|webp|pdf)(?:[?#]|$)", raw_url, re.I):
+                            continue
+                        try:
+                            clean = reviewable_url(raw_url)
+                        except ScoutError:
+                            continue
+                        repo = repository_url(clean)
+                        if repo:
+                            clean = repo
+                        host = (urlsplit(clean).hostname or "").lower()
+                        if host in DEFAULT_ALLOWED_HOSTS and host not in AI_FREE_HOSTS and clean not in extracted and clean not in official:
+                            extracted.append(clean)
+                    extracted.sort(key=lambda u: (0 if "github.com/" in u else 1 if "huggingface.co/" in u else 2))
+                    official.extend(extracted[:2])
             if job_id:
                 official.extend(
                     url for url, kind in self.db.execute("SELECT url,kind FROM research_url_approvals WHERE job_id=?", (job_id,))
@@ -870,9 +911,9 @@ class ScheduledReview:
         await run_investigations(scoped, provider, analyst=analyst if (can_verify or use_native) else None,
                                  once=True, search=None,
                                  native_mode="cached" if use_native else None,
-                                 fixed_claims=(origin in ("project", "operator") or publisher or use_native),
+                                 fixed_claims=(origin in ("project", "operator", "telegram") or publisher or use_native),
                                  limits=ResearchLimits(rounds=1, searches=1 if use_native else 0,
-                                                       pages=2 if (offer or use_native) else 1,
+                                                       pages=2 if (offer or use_native or (origin == "telegram" and len(provider.official) > 1)) else 1,
                                                        ai_calls=2 if use_native else 1,
                                                        tokens=28000 if use_native else 24000,
                                                        seconds=90 if use_native else 75))

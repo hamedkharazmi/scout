@@ -268,6 +268,16 @@ def recover(db):
 
 def prune(db, now):
     db.execute("UPDATE bot_post_images SET image=NULL,state='expired' WHERE state='ready' AND finished<?", (now-RETENTION,))
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='channel_posts'").fetchone():
+        db.execute(
+            """UPDATE bot_post_images SET image=NULL,state='expired'
+               WHERE image IS NOT NULL AND job IN (
+                   SELECT j.id FROM investigation_jobs j
+                   JOIN editorial_jobs e ON e.id=j.editorial_id
+                   JOIN channel_posts cp ON cp.input_id=e.input_id
+                   WHERE cp.message IS NOT NULL
+               )"""
+        )
     db.execute("DELETE FROM bot_image_calls WHERE started<?", (now-RETENTION,))
 
 
@@ -295,14 +305,17 @@ def auto_queue(db, owners):
     return False
 
 
-async def generate_codex(db, prompt):
+async def generate_codex(db, prompt, *, reference_image=None):
     data_dir = Path(os.environ.get("SCOUT_DATA_DIR") or ".").expanduser()
     gate = CodexGate(db, data_dir)
     if not gate.available():
         return "quota", None
     provider = CodexProvider(timeout=150, data_dir=data_dir, gate=gate)
     try:
-        data, _ = await provider.generate_image(prompt, max_bytes=MAX_IMAGE)
+        if reference_image is not None:
+            data, _ = await provider.generate_image(prompt, max_bytes=MAX_IMAGE, reference_image=reference_image)
+        else:
+            data, _ = await provider.generate_image(prompt, max_bytes=MAX_IMAGE)
     except ProviderError as error:
         if error.code in ("limit", "deferred"):
             return "quota", None
@@ -314,6 +327,52 @@ async def generate_codex(db, prompt):
     if not 0 < len(data) <= MAX_IMAGE or not image_suffix(data):
         return "failed", None
     return "ready", data
+
+
+async def generate_with_reference(db, actor, job, ref_bytes, ref_ext, extra_note="", *, provider=None):
+    """Generate a Ready-post cover image using an operator-supplied logo/reference image."""
+    initialize(db)
+    fingerprint, prompt = context(db, actor, job)
+    if extra_note and extra_note.strip():
+        prompt += "\nOperator visual/logo instructions: " + extra_note.strip()[:300]
+    now = time.time()
+    if provider is not None:
+        try:
+            data, _ = await provider.generate_image(prompt, max_bytes=MAX_IMAGE, reference_image=(ref_bytes, ref_ext))
+            ext = image_suffix(data) if data and len(data) <= MAX_IMAGE else None
+            state = "ready" if ext else "failed"
+        except ProviderError as err:
+            raise ScoutError(str(err)) from None
+    else:
+        data_dir = Path(os.environ.get("SCOUT_DATA_DIR") or "/var/lib/scout/state").expanduser()
+        gate = CodexGate(db, data_dir)
+        codex = CodexProvider(timeout=150, data_dir=data_dir, gate=gate)
+        data = None
+        for attempt in range(6):
+            try:
+                data, _ = await codex.generate_image(prompt, max_bytes=MAX_IMAGE, reference_image=(ref_bytes, ref_ext))
+                break
+            except ProviderError as err:
+                if err.code == "deferred" and not gate.blocked() and attempt < 5:
+                    await asyncio.sleep(3)
+                    continue
+                raise ScoutError(str(err)) from None
+        ext = image_suffix(data) if data and len(data) <= MAX_IMAGE else None
+        state = "ready" if ext else "failed"
+    if state != "ready" or not data or not ext:
+        raise ScoutError("Image generation did not return a valid image. Try again.")
+    with transaction(db):
+        row = record(db, job)
+        revision = (row["revision"] + 1) if row else 1
+        db.execute(
+            """INSERT INTO bot_post_images VALUES (?,?,?,?,'ready',?,?,?)
+               ON CONFLICT(job) DO UPDATE SET actor=excluded.actor,fingerprint=excluded.fingerprint,
+               revision=excluded.revision,state='ready',requested=excluded.requested,
+               finished=excluded.finished,image=excluded.image""",
+            (job, actor, fingerprint, revision, now, time.time(), data),
+        )
+        db.execute("INSERT INTO bot_image_calls(started,state) VALUES (?,'ready')", (now,))
+    return data, ext
 
 
 async def process_one(db, owners, config=None, *, request=generate, codex_request=None):

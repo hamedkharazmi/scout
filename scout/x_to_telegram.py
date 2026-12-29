@@ -83,6 +83,15 @@ def initialize(db):
     db.execute(SCHEMA)
 
 
+def prune_media(db, *, max_age=7 * 86400):
+    """Clear stored media bytes from published or stale drafts to keep SQLite compact."""
+    cutoff = time.time() - max_age
+    db.execute(
+        "UPDATE x_to_telegram_drafts SET media_bytes=NULL WHERE media_bytes IS NOT NULL AND (state='published' OR created_at<?)",
+        (cutoff,),
+    )
+
+
 def _extract_media_candidates(tweet):
     """Return ordered list of (kind, url, ext) candidates (highest-to-lowest MP4 bitrate for videos)."""
     if not isinstance(tweet, dict):
@@ -406,6 +415,7 @@ def save_draft(db, owner, *, x_text, telegram_fa, x_url=None, source_url=None,
                media_kind=None, media_file_id=None, media_bytes=None, media_ext=None):
     initialize(db)
     with transaction(db):
+        prune_media(db)
         return db.execute(
             """INSERT INTO x_to_telegram_drafts
                (owner, x_url, source_url, x_text, media_kind, media_file_id, media_bytes, media_ext, telegram_fa, state, created_at)
@@ -496,5 +506,8 @@ async def publish_draft(bot, db, owner, draft_id, *, include_source=True, author
     except Exception:
         raise ScoutError(tr("Delivery unconfirmed. Check the channel before retrying.")) from None
     with transaction(db):
-        db.execute("UPDATE x_to_telegram_drafts SET state='published', published_message=? WHERE id=?", (result.message_id, draft_id))
+        db.execute(
+            "UPDATE x_to_telegram_drafts SET state='published', published_message=?, media_bytes=NULL WHERE id=?",
+            (result.message_id, draft_id),
+        )
     return f"https://t.me/c/{str(channel)[4:]}/{result.message_id}"

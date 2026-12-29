@@ -5,6 +5,7 @@ import re
 import time
 import unicodedata
 from contextlib import nullcontext
+from urllib.parse import urlsplit
 
 from . import draft_requests
 from .control import transaction
@@ -41,7 +42,7 @@ REPORT = f"""
     JOIN editorial_inputs i ON i.id=a.input_id
     LEFT JOIN editorial_results er ON er.job_id=a.id
     LEFT JOIN bot_post_copies c ON c.job_id=j.id
-    WHERE j.state='done' AND i.provenance IN ('independent_fixture','authorized_feed')
+    WHERE j.state='done' AND i.provenance IN ('independent_fixture','authorized_feed','authorized_telegram')
       AND j.provenance=i.provenance AND {ELIGIBLE_INPUT}
 """
 DELIVERED = """
@@ -237,6 +238,59 @@ def route_targets(row, copy=None):
     return ["X", "Telegram"]
 
 
+TOPIC_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "how", "from", "into", "that", "this", "what", "why", "are", "was",
+    "has", "have", "you", "your", "our", "its", "can", "will", "now", "new", "all", "more", "most",
+    "out", "by", "on", "in", "to", "of", "at", "is", "be", "as", "an", "or", "use", "using", "built",
+    "build", "guide", "ultimate", "introducing", "announcing", "meet", "launch", "launches", "releases",
+    "release", "update", "updates", "model", "models", "tool", "tools", "app", "apps", "ai",
+    "both", "telegram", "free", "open", "source", "opensource", "local", "weights", "version",
+})
+
+
+def _canonical_url_key(url):
+    parts = urlsplit((url or "").strip())
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    path = parts.path.rstrip("/").lower()
+    return f"{host}{path}" if host else ""
+
+
+def _topic_tokens(name):
+    cleaned = re.sub(r"^\[(Both|X|Telegram)\]\s*", "", name or "")
+    return {
+        tok for tok in re.findall(r"[a-z0-9][a-z0-9.-]*", cleaned.casefold())
+        if len(tok) >= 3 and tok not in TOPIC_STOPWORDS
+    }
+
+
+def dedupe_ready(items):
+    """Collapse cross-source duplicate launches (same official URL or strong named-model overlap)."""
+    # Prefer items that already have written copy, then newest job id.
+    ordered = sorted(items, key=lambda pair: (bool(pair[0]["result"]), pair[0]["id"]), reverse=True)
+    kept = []
+    seen_urls = set()
+    seen_tokens = []
+    for row, url in ordered:
+        if row["provenance"] == "independent_fixture":
+            kept.append((row, url))
+            continue
+        url_key = _canonical_url_key(url)
+        if url_key and url_key in seen_urls:
+            continue
+        tokens = _topic_tokens(row["name"])
+        if len(tokens) >= 2 and any(
+            len(tokens & other) >= 2 and len(tokens & other) / min(len(tokens), len(other)) >= 0.7
+            for other in seen_tokens
+        ):
+            continue
+        if url_key:
+            seen_urls.add(url_key)
+        if len(tokens) >= 2:
+            seen_tokens.append(tokens)
+        kept.append((row, url))
+    return sorted(kept, key=lambda pair: pair[0]["id"], reverse=True)
+
+
 def ready_reports(db, user_id):
     db.execute("""CREATE TABLE IF NOT EXISTS desk_folders (
         owner INTEGER, job INTEGER REFERENCES investigation_reports(job_id) ON DELETE CASCADE,
@@ -246,14 +300,15 @@ def ready_reports(db, user_id):
     team = Team(db)
     if shared and team.role(user_id, owners) not in {"admin", "editor"}:
         return []
-    reviewers = owners if shared else (user_id,)
+    reviewers = owners or (user_id,)
     rows = {}
     for reviewer in reviewers:
         for row in db.execute(REPORT + DELIVERED + " ORDER BY j.id DESC LIMIT 40", (reviewer,)):
             if not shared or team.eligible("report", row["id"]):
                 rows[row["id"]] = row
-    return [(row, url) for row in sorted(rows.values(), key=lambda row: row["id"], reverse=True)
-            if (url := document(db, row))]
+    eligible = [(row, url) for row in sorted(rows.values(), key=lambda row: row["id"], reverse=True)
+                if (url := document(db, row))]
+    return dedupe_ready(eligible)
 
 
 def legacy_writing_limit(db):
@@ -491,7 +546,7 @@ def idea_copy(db, job):
 IDEAS = f"""SELECT e.id,i.name,r.evaluation,b.result FROM editorial_jobs e
     JOIN editorial_inputs i ON i.id=e.input_id JOIN editorial_results r ON r.job_id=e.id
     LEFT JOIN bot_ideas b ON b.job=e.id WHERE e.rule_version>=2 AND {ELIGIBLE_INPUT}
-    AND i.provenance IN ('independent_fixture','authorized_feed')
+    AND i.provenance IN ('independent_fixture','authorized_feed','authorized_telegram')
     AND json_extract(r.evaluation,'$.next_action') IN ('investigate','review')
     AND (i.name LIKE '[X]%' OR i.name LIKE '[Telegram]%' OR i.name LIKE '[Both]%')"""
 
