@@ -1035,7 +1035,7 @@ PERSIAN.update({
     "Image generation did not return a valid image. Try again.": "ساخت تصویر نتیجه معتبری برنگرداند. دوباره امتحان کنید.",
     "📎 Attach media": "📎 افزودن عکس یا ویدیو",
     "🔗 Set tool link": "🔗 افزودن / تغییر لینک ابزار",
-    "Send the official tool or source HTTPS link to attach to this Telegram post.": "لینک رسمی HTTPS ابزار یا منبع را بفرستید تا به این پست تلگرام اضافه شود.",
+    "Send the official tool or source HTTPS link to attach to this Telegram post.": "یک یا چند لینک رسمی HTTPS ابزار یا منبع را (در خطوط جداگانه) بفرستید تا به این پست تلگرام اضافه شود.",
     "Send the photo or video you want to attach to this Telegram post.": "عکس یا ویدیویی که می‌خواهید به این پست تلگرام اضافه شود همین‌جا بفرستید.",
     "🗑 Discard": "🗑 حذف پیش‌نویس",
     "Reply with the complete replacement Persian text (without @TheMissAI or raw links).": "متن فارسی کامل جایگزین را بفرستید (بدون @TheMissAI و بدون لینک خام).",

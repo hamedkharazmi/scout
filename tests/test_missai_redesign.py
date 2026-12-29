@@ -938,6 +938,17 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fetched["media_bytes"], b"MP4DATA")
                 self.assertEqual(fetched["source_url"], "https://loremotion.com/")
 
+                # Multi-link X post preserves all non-X links and renders clickable lines above signature.
+                multi = x_to_telegram._extract_source_url("تست https://app.one.dev/try و https://github.com/org/repo")
+                self.assertEqual(multi, "https://app.one.dev/try\nhttps://github.com/org/repo")
+                from scout import channel_posts
+                rendered = channel_posts.with_source_link(x_to_telegram.render_telegram(expanded), multi, "fa")
+                self.assertIn("🔗 لینک ۱ (app.one.dev)", rendered)
+                self.assertIn("🔗 لینک ۲ (github.com)", rendered)
+                urls_in_ent = [e.url for e in rendered.entities if e.type == "text_link"]
+                self.assertIn("https://app.one.dev/try", urls_in_ent)
+                self.assertIn("https://github.com/org/repo", urls_in_ent)
+
                 # Verify Codex revision + cover image generation replacing X media
                 class DummyReviseAndImageCodex:
                     async def research(self, schema, instructions, payload):

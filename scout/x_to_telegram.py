@@ -181,9 +181,11 @@ def _fxtwitter_links(tweet):
 
 
 def _extract_source_url(text, extra_links=()):
+    """Extract up to 4 distinct clean non-X URLs (returned joined by newline for multi-link X posts)."""
     candidates = [*extra_links]
     for match in LINK.finditer(text or ""):
         candidates.append(match.group().rstrip(".,);]!?"))
+    found = []
     for raw in candidates:
         if not isinstance(raw, str):
             continue
@@ -192,9 +194,11 @@ def _extract_source_url(text, extra_links=()):
         except (ScoutError, ValueError):
             continue
         host = (urlsplit(clean).hostname or "").lower()
-        if host and host not in X_HOSTS and host != "t.co":
-            return clean
-    return None
+        if host and host not in X_HOSTS and host != "t.co" and clean not in found:
+            found.append(clean)
+            if len(found) >= 4:
+                break
+    return "\n".join(found) if found else None
 
 
 def _find_x_key():
@@ -340,7 +344,8 @@ async def revise_with_codex(db, x_text, current_telegram_fa, instruction, source
 
 
 def _cover_prompt(x_text, telegram_fa, source_url=None, extra_note=None):
-    host = (urlsplit(source_url).hostname or "").removeprefix("www.") if source_url else ""
+    first_url = next((u.strip() for u in (source_url or "").splitlines() if u.strip()), "")
+    host = (urlsplit(first_url).hostname or "").removeprefix("www.") if first_url else ""
     latin_terms = []
     for match in re.finditer(r"\b[A-Za-z][A-Za-z0-9._+-]{2,28}\b", f"{x_text or ''} {telegram_fa or ''}"):
         w = match.group()
@@ -433,11 +438,22 @@ def update_draft_media(db, owner, draft_id, *, media_kind, media_file_id=None, m
 
 
 def update_draft_source_url(db, owner, draft_id, raw_url):
-    cleaned = reviewable_url((raw_url or "").strip())
+    found = []
+    for token in re.split(r"\s+", (raw_url or "").strip()):
+        if not token:
+            continue
+        cleaned = reviewable_url(token.rstrip(".,);]!?"))
+        if cleaned not in found:
+            found.append(cleaned)
+        if len(found) >= 4:
+            break
+    if not found:
+        raise ScoutError(tr("Use a valid HTTPS website or GitHub repository URL."))
+    joined = "\n".join(found)
     with transaction(db):
         get_draft(db, owner, draft_id)
-        db.execute("UPDATE x_to_telegram_drafts SET source_url=? WHERE id=? AND owner=?", (cleaned, draft_id, owner))
-    return cleaned
+        db.execute("UPDATE x_to_telegram_drafts SET source_url=? WHERE id=? AND owner=?", (joined, draft_id, owner))
+    return joined
 
 
 def list_drafts(db, owner, limit=4):

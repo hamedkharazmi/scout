@@ -4,7 +4,7 @@ import json
 import os
 import re
 
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity
 
@@ -64,29 +64,51 @@ def channel_buttons(url, locale, title="", *, include_source=True):
 
 
 def with_source_link(text, url, locale):
-    """Insert a clean clickable text_link source line above ↳ @TheMissAI without reply_markup."""
+    """Insert clean clickable text_link source line(s) above ↳ @TheMissAI without reply_markup."""
     if not url:
         return text
+    if isinstance(url, (list, tuple)):
+        urls = [u.strip() for u in url if isinstance(u, str) and u.strip()]
+    else:
+        urls = [u.strip() for u in str(url).splitlines() if u.strip()]
+    if not urls:
+        return text
     sig = f"↳ {CHANNEL_HANDLE}"
-    label = "لینک ابزار / منبع" if locale == "fa" else "Open tool / source"
-    line = f"🔗 {label}\n"
+    entries = []
+    if len(urls) == 1:
+        label = "لینک ابزار / منبع" if locale == "fa" else "Open tool / source"
+        entries.append((label, urls[0]))
+    else:
+        digits = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+        for idx, u in enumerate(urls[:4], 1):
+            host = (urlsplit(u).hostname or "").removeprefix("www.")
+            num = str(idx).translate(digits) if locale == "fa" else str(idx)
+            label = (f"لینک {num} ({host})" if host else f"لینک {num}") if locale == "fa" else (f"Link {num} ({host})" if host else f"Link {num}")
+            entries.append((label, u))
+    block = "".join(f"🔗 {label}\n" for label, _ in entries)
     entities = list(formatting(text))
     raw = str(text)
     if raw.endswith(sig):
         prefix = raw[:-len(sig)]
         insert_at = units(prefix)
-        delta = units(line)
+        delta = units(block)
         shifted = [
             ent.model_copy(update={"offset": ent.offset + delta}) if ent.offset >= insert_at else ent
             for ent in entities
         ]
-        shifted.append(MessageEntity(type="text_link", offset=insert_at + units("🔗 "),
-                                     length=units(label), url=url))
+        cursor = insert_at
+        for label, u in entries:
+            shifted.append(MessageEntity(type="text_link", offset=cursor + units("🔗 "),
+                                         length=units(label), url=u))
+            cursor += units(f"🔗 {label}\n")
         shifted.sort(key=lambda e: e.offset)
-        return FormattedPost(prefix + line + sig, shifted)
-    extra = f"\n\n🔗 {label}"
-    entities.append(MessageEntity(type="text_link", offset=units(raw) + units("\n\n🔗 "),
-                                  length=units(label), url=url))
+        return FormattedPost(prefix + block + sig, shifted)
+    extra = "\n\n" + block.rstrip("\n")
+    cursor = units(raw) + units("\n\n")
+    for label, u in entries:
+        entities.append(MessageEntity(type="text_link", offset=cursor + units("🔗 "),
+                                      length=units(label), url=u))
+        cursor += units(f"🔗 {label}\n")
     return FormattedPost(raw + extra, entities)
 
 
