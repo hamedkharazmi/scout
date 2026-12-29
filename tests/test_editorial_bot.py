@@ -52,7 +52,7 @@ class EditorialBotTests(unittest.IsolatedAsyncioTestCase):
         self.transport = AsyncMock(return_value=True)
         self.bot = Bot("1000:synthetic")
         self.control = Mock()
-        self.control.db = object()
+        self.control.db.execute.return_value.fetchone.return_value = None
         self.control.settings.return_value = SimpleNamespace(paused=False, notifications=False, raw=False)
         self.dp = make_dispatcher(self.control, BOT.id, frozenset({123}))
 

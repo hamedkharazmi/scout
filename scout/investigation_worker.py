@@ -3,6 +3,7 @@
 import asyncio
 import re
 import time
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 from .local import ScoutError
@@ -121,6 +122,8 @@ async def investigate(store, job, provider: ResearchProvider):
             url = public_url(source.url)
         except (ScoutError, AttributeError):
             continue
+        if not store.candidate_url_permitted(job, url, getattr(provider, "reviewed_sources", {})):
+            continue
         sources.setdefault(url, source)
     documents = []
     seen = set()
@@ -168,12 +171,13 @@ async def investigate(store, job, provider: ResearchProvider):
 
 
 async def run_investigations(store, provider: ResearchProvider, *, timeout=55, once=False,
-                             analyst=None, search=None, limits=None, native_mode=None):
+                             analyst=None, search=None, limits=None, native_mode=None, fixed_claims=False):
     store.recover()
     while True:
         store.enqueue_qualified()
         hold = analyst is not None and store.on_hold("research-analysis-" + analyst.name)
-        job = None if hold else store.take(provider.name)
+        gate = getattr(analyst, "gate", None)
+        job = None if hold or (gate is not None and not gate.available()) else store.take(provider.name)
         if job is None:
             if once:
                 return
@@ -185,11 +189,15 @@ async def run_investigations(store, provider: ResearchProvider, *, timeout=55, o
             return round((time.monotonic() - started) * 1000)
 
         try:
-            if analyst is not None:
-                value = await InvestigationRun(store, job, provider, analyst, search, limits, native_mode=native_mode).run()
-            else:
-                async with asyncio.timeout(timeout):
-                    value = await investigate(store, job, provider)
+            with gate.eligibility(lambda: store.authorized(job.id)) if gate else nullcontext():
+                if not store.authorized(job.id):
+                    raise ResearchFailure("provider_deferred")
+                if analyst is not None:
+                    value = await InvestigationRun(store, job, provider, analyst, search, limits,
+                                                   native_mode=native_mode, fixed_claims=fixed_claims).run()
+                else:
+                    async with asyncio.timeout(timeout):
+                        value = await investigate(store, job, provider)
         except TimeoutError:
             store.fail(job, provider.name, "timeout", elapsed())
         except asyncio.CancelledError:

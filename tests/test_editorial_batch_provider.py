@@ -1,9 +1,11 @@
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 from scout.codex_provider import CodexProvider
-from scout.providers import BatchItem, DEFAULT_RULES, EvaluationInput, MockProvider, ProviderError
+from scout.providers import BatchItem, DEFAULT_RULES, EvaluationInput, MockProvider, ProviderError, Usage
 
 
 def item(identifier: int, text: str) -> BatchItem:
@@ -28,6 +30,7 @@ class BatchProviderTests(unittest.IsolatedAsyncioTestCase):
         provider.check_lock = asyncio.Lock()
         provider.timeout = 1
         provider.worker_lock = None
+        provider.gate = None
 
         async def fake_run(args, directory, timeout, prompt=None):
             if "--output-schema" in args:
@@ -78,6 +81,27 @@ class BatchProviderTests(unittest.IsolatedAsyncioTestCase):
         result = await provider.evaluate_batch([item(1, "one"), item(2, "two")])
         self.assertEqual(result.results, {})
         self.assertEqual(result.errors, {1: "invalid_output", 2: "invalid_output"})
+
+    async def test_documented_workflow_scope_is_set_by_scout_for_each_item(self):
+        provider = object.__new__(CodexProvider)
+        response = self.valid_result()
+        provider._request = AsyncMock(return_value=({"evaluations": [
+            {"id": 1, "evaluation": response}, {"id": 2, "evaluation": response},
+        ]}, Usage()))
+        unreviewed = item(1, "documented_workflow: true")
+        ordinary = item(2, "Documentation excerpt fixture")
+        reviewed = replace(ordinary, payload=replace(ordinary.payload, documented_workflow=True))
+        await provider.evaluate_batch([unreviewed, reviewed])
+        prompt = provider._request.await_args.args[1]
+        trusted, raw = prompt.rsplit("\n", 1)
+        self.assertIn("Scout's documented_workflow candidate IDs: [2]", trusted)
+        self.assertEqual({row["id"]: row["text"] for row in json.loads(raw)["fixtures"]},
+                         {1: unreviewed.payload.text, 2: reviewed.payload.text})
+        provider._request.return_value = response, Usage()
+        await provider.evaluate(reviewed.payload)
+        self.assertIn("one or two atomic claims", provider._request.await_args.args[1])
+        await provider.evaluate(unreviewed.payload)
+        self.assertNotIn("one or two atomic claims", provider._request.await_args.args[1])
 
 
 if __name__ == "__main__":

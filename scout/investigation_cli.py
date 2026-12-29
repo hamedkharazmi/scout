@@ -1,10 +1,11 @@
-"""Local controls for fixture-only public research."""
+"""Local controls for public research on fixtures and authorized inputs."""
 
 import asyncio
 import json
 from pathlib import Path
 
 from .codex_provider import SEARCH_MODES, CodexProvider
+from .codex_gate import CodexGate
 from .investigation_worker import PublicResearchProvider, run_investigations
 from .local import ScoutError, exclusive_use
 from .providers import ProviderError
@@ -67,16 +68,16 @@ def run_command(args, data_dir, db_path, run_with_signals):
             with open_store(db_path) as store:
                 if store.investigation.on_hold("research-analysis-codex"):
                     raise ScoutError("Scout is holding Codex research after a provider limit. Try after the hold expires.")
-            provider = CodexProvider(worker_lock=lock, data_dir=data_dir)
+                provider = CodexProvider(worker_lock=lock, data_dir=data_dir, gate=CodexGate(store.db, data_dir))
 
-            async def check():
-                try:
-                    result = await provider.native_search("Python 3.11 asyncio TaskGroup official documentation", args.native_search_mode)
-                except ProviderError as error:
-                    raise ScoutError(str(error)) from None
-                print(f"Verified {result.events} completed {args.native_search_mode} search event with {len(result.urls)} usable URLs.")
+                async def check():
+                    try:
+                        result = await provider.native_search("Python 3.11 asyncio TaskGroup official documentation", args.native_search_mode)
+                    except ProviderError as error:
+                        raise ScoutError(str(error)) from None
+                    print(f"Verified {result.events} completed {args.native_search_mode} search event with {len(result.urls)} usable URLs.")
 
-            asyncio.run(run_with_signals(check()))
+                asyncio.run(run_with_signals(check()))
         return
     if action == "worker":
         if args.timeout > 180:
@@ -96,7 +97,8 @@ def run_command(args, data_dir, db_path, run_with_signals):
         if search_mode != "off" and args.analysis == "off":
             raise ScoutError("Select an analysis provider to use planned repository search.")
         with exclusive_use(data_dir / "scout.research.lock") as lock, open_store(db_path) as store:
-            analyst = CodexProvider(args.timeout, worker_lock=lock, data_dir=data_dir) if args.analysis == "codex" else None
+            analyst = (CodexProvider(args.timeout, worker_lock=lock, data_dir=data_dir, gate=CodexGate(store.db, data_dir))
+                       if args.analysis == "codex" else None)
             search = TavilySearch(store.db, args.tavily_day, args.tavily_month) if search_mode == "tavily" else (
                 provider if search_mode == "github" else None)
             async def run():

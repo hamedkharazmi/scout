@@ -1,5 +1,6 @@
 """Shared state for the collector, Bot API process, and resumable work."""
 
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -49,6 +50,10 @@ CREATE TABLE IF NOT EXISTS telegram_errors (
 );
 CREATE TABLE IF NOT EXISTS telegram_notification_users (
     user_id INTEGER PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS bot_languages (
+    user_id INTEGER PRIMARY KEY,
+    language TEXT NOT NULL CHECK (language IN ('en', 'fa'))
 );
 CREATE TABLE IF NOT EXISTS telegram_notifications (
     id INTEGER PRIMARY KEY,
@@ -196,16 +201,40 @@ class Control:
         return ManagedChannel(*row) if row is not None else None
 
     def select_joined(self, channel_id: int) -> bool:
-        now = time.time()
         with self.db:
-            return self.db.execute("""
-                INSERT INTO telegram_sources (channel_id, title, username, checkpoint)
-                SELECT channel_id, title, username, head FROM telegram_catalog CROSS JOIN telegram_control
-                WHERE channel_id = ? AND state = 'connected' AND heartbeat >= ? AND catalog_at >= ?
-                ON CONFLICT (channel_id) DO UPDATE
-                SET title = excluded.title, username = excluded.username, enabled = 1, removed = 0
-                WHERE telegram_sources.removed = 1
-            """, (channel_id, now - HEARTBEAT_STALE_AFTER, now - CATALOG_MAX_AGE)).rowcount == 1
+            return self._select_joined(channel_id)
+
+    def select_joined_handle(self, value: str) -> int:
+        handle = value.removeprefix("@")
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,32}", handle):
+            raise ScoutError("Use a Telegram channel username such as @example.")
+        with transaction(self.db):
+            match = self.db.execute(
+                "SELECT channel_id FROM telegram_catalog WHERE username=? COLLATE NOCASE", (handle,)
+            ).fetchone()
+            if match is None:
+                raise ScoutError("Join this broadcast channel with the collector account and wait for its joined list to refresh.")
+            channel_id = match[0]
+            if self.source(channel_id) is None and not self._select_joined(channel_id):
+                raise ScoutError("Wait for a fresh joined channel list from the connected collector.")
+            return channel_id
+
+    def _select_joined(self, channel_id: int) -> bool:
+        now = time.time()
+        return self.db.execute("""
+            INSERT INTO telegram_sources (channel_id, title, username, checkpoint)
+            SELECT channel_id, title, username, head FROM telegram_catalog CROSS JOIN telegram_control
+            WHERE channel_id = ? AND state = 'connected' AND heartbeat >= ? AND catalog_at >= ?
+            ON CONFLICT (channel_id) DO UPDATE
+            SET title = excluded.title, username = excluded.username, enabled = 1, removed = 0
+            WHERE telegram_sources.removed = 1
+        """, (channel_id, now - HEARTBEAT_STALE_AFTER, now - CATALOG_MAX_AGE)).rowcount == 1
+
+    def source_progress(self, channel_id: int):
+        return self.db.execute("""
+            SELECT s.checkpoint, (SELECT count(*) FROM telegram_posts p WHERE p.channel_id=s.channel_id) AS posts
+            FROM telegram_sources s WHERE s.channel_id=?
+        """, (channel_id,)).fetchone()
 
     def change_source(self, channel_id: int, action: str) -> bool:
         clauses = {
@@ -343,6 +372,17 @@ class Control:
     def register_user(self, user_id: int):
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO telegram_notification_users VALUES (?)", (user_id,))
+
+    def language(self, user_id: int):
+        row = self.db.execute("SELECT language FROM bot_languages WHERE user_id=?", (user_id,)).fetchone()
+        return row[0] if row else "en"
+
+    def set_language(self, user_id: int, language: str):
+        with self.db:
+            self.db.execute("""
+                INSERT INTO bot_languages VALUES (?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET language=excluded.language
+            """, (user_id, language))
 
     def enqueue_notifications(self, channel_id: int, message_id: int):
         """Called in the transaction inserting a new live post."""

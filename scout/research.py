@@ -76,6 +76,7 @@ class ResearchFailure(ScoutError):
         "network": "A research source is temporarily unavailable.",
         "limit": "The public provider reported a rate limit.",
         "budget": "The daily public-request budget is exhausted.",
+        "provider_deferred": "Shared Codex controls or source authorization deferred the investigation.",
         "interrupted": "The investigation was interrupted.",
         "invalid_evidence": "The provider returned evidence that could not be validated.",
         "unexpected": "The investigation stopped unexpectedly.",

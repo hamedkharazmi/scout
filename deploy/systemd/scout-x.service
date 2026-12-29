@@ -1,0 +1,18 @@
+[Unit]
+Description=Scout authorized individual X timeline collector
+ConditionPathExists=/etc/scout/allow-x
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=5min
+StartLimitBurst=4
+
+[Service]
+Type=exec
+ProtectKernelTunables=yes
+InaccessiblePaths=-/var/lib/scout/telegram -/var/lib/scout/codex -/var/lib/scout/backups
+ExecStart=/opt/scout/venv/bin/scout x worker
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target

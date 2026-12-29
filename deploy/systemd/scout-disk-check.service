@@ -1,0 +1,11 @@
+[Unit]
+Description=Warn when the Scout host root volume reaches 500 MiB free
+
+[Service]
+Type=oneshot
+ProtectKernelTunables=yes
+PrivateNetwork=yes
+InaccessiblePaths=-/var/lib/scout/telegram -/var/lib/scout/codex -/var/lib/scout/backups
+ExecStart=/usr/bin/python3 /opt/scout/app/deploy/disk-check.py --minimum-mib 500
+SyslogLevel=warning
+TimeoutStartSec=10s

@@ -1,0 +1,21 @@
+[Unit]
+Description=Scout bounded investigation worker
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/scout/allow-live-ai
+StartLimitIntervalSec=5min
+StartLimitBurst=4
+
+[Service]
+Type=exec
+Environment=SCOUT_CODEX_HOME=/var/lib/scout/codex SCOUT_CODEX_BIN=/opt/scout/codex/bin/codex
+ReadOnlyPaths=/var/lib/scout/codex
+InaccessiblePaths=-/var/lib/scout/telegram -/var/lib/scout/backups
+ExecStartPre=/opt/scout/venv/bin/python /opt/scout/app/deploy/host-check.py --codex
+ExecStart=/opt/scout/venv/bin/scout research worker --analysis codex --search native --native-search-mode cached
+Restart=on-failure
+RestartSec=15s
+MemoryHigh=512M
+
+[Install]
+WantedBy=multi-user.target

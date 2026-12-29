@@ -6,15 +6,16 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .codex_provider import CodexProvider
+from .codex_gate import CodexGate
 from .editorial_worker import run_worker
 from .local import ScoutError, exclusive_use
-from .providers import MAX_INPUT, MockProvider
+from .providers import MAX_INPUT, MISS_AI_DEPRIORITIES, MISS_AI_PRIORITIES, MockProvider
 from .store import open_store
 from .investigation_cli import read_json
 
 
 def add_parser(commands, positive_int):
-    ai = commands.add_parser("ai", help="manage the fixture-only editorial worker")
+    ai = commands.add_parser("ai", help="manage editorial processing for fixtures and authorized sources")
     actions = ai.add_subparsers(dest="ai_action", required=True)
     for name in ("status", "enable", "disable", "results", "failed", "rules", "attempts", "usage", "calls"):
         actions.add_parser(name)
@@ -40,6 +41,10 @@ def add_parser(commands, positive_int):
     archive = memory_actions.add_parser("import-x", help="import an owner-supplied @The_MissAI JSON archive")
     archive.add_argument("file", type=Path)
     archive.add_argument("--owned", action="store_true", required=True, help="confirm ownership and permission to process these posts")
+    csv_archive = memory_actions.add_parser("import-x-csv", help="import an owner-supplied @The_MissAI X Premium content analytics CSV")
+    csv_archive.add_argument("file", type=Path)
+    csv_archive.add_argument("--owned", action="store_true", required=True, help="confirm ownership and permission to process these posts")
+    csv_archive.add_argument("--include-replies", action="store_true", help="also import short replies and link comments")
     memory_config = memory_actions.add_parser("configure")
     for name in ("example-limit", "item-budget", "batch-budget", "feedback-threshold"):
         memory_config.add_argument(f"--{name}", type=int)
@@ -55,6 +60,8 @@ def add_parser(commands, positive_int):
     rules.add_argument("text")
     rules.add_argument("--independent", required=True, action="store_true",
                        help="confirm these local criteria contain no Telegram-derived content")
+    missai = actions.add_parser("apply-missai-profile", help="activate Miss AI editorial rules (hot news, free tools, offers, high-traction projects)")
+    missai.add_argument("--confirm", required=True, action="store_true", help="confirm creating and activating a new profile version")
     worker = actions.add_parser("worker", help="run the editorial processor")
     worker.add_argument("--provider", choices=("mock", "codex"), default="mock")
     worker.add_argument("--concurrency", type=int, choices=range(1, 5), default=1)
@@ -73,7 +80,8 @@ def run_command(args, data_dir, db_path, run_with_signals):
         if not 0 <= args.max_wait <= 3600:
             raise ScoutError("Choose a maximum batch wait of 0–3600 seconds.")
         with exclusive_use(data_dir / "scout.ai.lock") as lock, open_store(db_path) as store:
-            provider = CodexProvider(args.timeout, worker_lock=lock, data_dir=data_dir) if args.provider == "codex" else MockProvider()
+            provider = (CodexProvider(args.timeout, worker_lock=lock, data_dir=data_dir, gate=CodexGate(store.db, data_dir))
+                        if args.provider == "codex" else MockProvider())
             asyncio.run(run_with_signals(run_worker(
                 store.editorial, provider, args.concurrency, once=args.once,
                 batch_size=args.batch_size, max_wait=args.max_wait,
@@ -86,7 +94,7 @@ def run_command(args, data_dir, db_path, run_with_signals):
             print(json.dumps(run_memory(args, editorial), indent=2, ensure_ascii=False))
         elif action in ("enable", "disable"):
             editorial.set_enabled(action == "enable")
-            print(f"AI processing {action}d for independent synthetic fixtures.")
+            print(f"Editorial processing {action}d.")
         elif action == "stage-candidate":
             draft_id = editorial.stage_candidate(read_json(args.file, 32_000))
             print(f"Draft #{draft_id}. Use /submit_candidate {draft_id} in the private bot.")
@@ -107,6 +115,13 @@ def run_command(args, data_dir, db_path, run_with_signals):
             print(f"Editorial job #{args.job_id} queued for retry.")
         elif action == "set-rule":
             print(f"Current editorial rules version: {editorial.update_rule(args.field, args.text)}.")
+        elif action == "apply-missai-profile":
+            current = editorial.rules()
+            with editorial.db:
+                version = editorial.profiles.new_version(
+                    MISS_AI_PRIORITIES, MISS_AI_DEPRIORITIES, "manual_edit", current.version
+                )
+            print(f"Activated Miss AI editorial profile version: {version}.")
         elif action == "budget":
             if any(value is not None and not 0 <= value < 2**63 for value in (args.calls, args.tokens)):
                 raise ScoutError("Use nonnegative integer budgets. Zero removes the corresponding cap.")
@@ -138,6 +153,10 @@ def run_memory(args, editorial):
     library, profiles = editorial.memory, editorial.profiles
     if action == "import-x":
         return library.import_x(read_json(args.file, 32_000_000))
+    if action == "import-x-csv":
+        from .x_analytics_import import load_x_analytics_csv
+        payload = load_x_analytics_csv(args.file, include_replies=args.include_replies)
+        return library.import_x(payload, allow_analytics_merge=True)
     if action == "configure":
         settings = ("example_limit", "item_budget", "batch_budget", "feedback_threshold")
         library.configure(**{key: getattr(args, key) for key in settings if getattr(args, key) is not None})

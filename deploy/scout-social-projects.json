@@ -1,0 +1,122 @@
+[
+  {
+    "repository": "https://github.com/virgiliojr94/book-to-skill",
+    "license_url": "https://raw.githubusercontent.com/virgiliojr94/book-to-skill/master/LICENSE.md",
+    "permission_basis": "MIT license expressly covers associated documentation. Attribution: virgiliojr94. Exact official README only; do not retrieve books or use Telegram post text.",
+    "name": "[Telegram] Turn your own runbook into an on-demand agent skill",
+    "summary": "Use Book-to-Skill with a small Markdown runbook you wrote or have permission to process. Inspect the generated skill and chapter files, then ask one question with a known answer from the runbook. Extraction and answer quality are untested.",
+    "claims": [
+      {
+        "text": "Book-to-Skill can convert a local Markdown file into an agent skill.",
+        "check": "features"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/virgiliojr94/book-to-skill/master/README.md",
+        "kind": "official",
+        "quote": true
+      }
+    ]
+  },
+  {
+    "repository": "https://github.com/neurogen-dev/deepfacelab-gui-studio",
+    "license_url": "https://raw.githubusercontent.com/neurogen-dev/DeepFaceLab-GUI-Studio/main/LICENSE",
+    "permission_basis": "The publisher's GPL-3.0 repository presents its first-party README alongside the GUI source. Use independently written facts and limited evidence from that README; do not use third-party media or Telegram post text.",
+    "name": "[Telegram] Preview the Classic DeepFaceLab interface before installing its trainer",
+    "summary": "A Windows creator can evaluate the Classic GUI layout separately from a full DeepAscension setup. Trial idea: inspect the available controls on a disposable Windows profile before committing to training. Existing training dependencies, portable-build terms and performance are outside this check.",
+    "claims": [
+      {
+        "text": "The Classic GUI can be opened to preview its layout without installing the external training engine.",
+        "check": "features"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/neurogen-dev/DeepFaceLab-GUI-Studio/main/README.md",
+        "kind": "official",
+        "quote": true
+      }
+    ]
+  },
+  {
+    "repository": "https://github.com/emnlmn/undertone",
+    "license_url": "https://raw.githubusercontent.com/emnlmn/undertone/main/LICENSE",
+    "permission_basis": "Emanuele Menon publishes this repository under MIT, which expressly includes associated documentation. Use only the first-party README for evidence, and credit the author and link to the license.",
+    "name": "[Both] Dictate a note on your Mac while offline",
+    "summary": "Try Undertone in Notes on an Apple silicon Mac with macOS 14 or later. After its first speech model download, turn off Wi-Fi and dictate a short note. Check whether your words appear in Notes. Speed and recognition accuracy are untested.",
+    "claims": [
+      {
+        "text": "After its initial speech model download, Undertone can insert dictated text at the cursor without an internet connection.",
+        "check": "features"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/emnlmn/undertone/main/README.md",
+        "kind": "official",
+        "quote": true
+      }
+    ]
+  },
+  {
+    "repository": "https://github.com/wiseyaroslav28/crossmem",
+    "license_url": "https://raw.githubusercontent.com/WiseYaroslav28/crossmem/main/LICENSE",
+    "permission_basis": "Yaroslav Wise publishes this repository under MIT, which expressly includes associated documentation. Use only the first-party README for evidence, and credit the author and link to the license.",
+    "name": "[Telegram] Search local coding chat history across tools",
+    "summary": "Try CrossMem with a disposable coding workspace containing a chat with a known phrase. Use its local search to find that phrase from a second supported coding app. Judge the results against your own fixture. Setup compatibility and performance are untested.",
+    "claims": [
+      {
+        "text": "CrossMem provides local search across chat history from multiple supported coding apps.",
+        "check": "features"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/WiseYaroslav28/crossmem/main/README.md",
+        "kind": "official",
+        "quote": true
+      }
+    ]
+  },
+  {
+    "repository": "https://github.com/dmytroportianka/local-ai-toolkit",
+    "license_url": "https://raw.githubusercontent.com/dmytroportianka/local-ai-toolkit/main/LICENSE",
+    "permission_basis": "The project’s MIT license expressly covers associated documentation. Use only the original upstream README as evidence for an independently written workflow. Credit the local-ai-toolkit contributors.",
+    "name": "[Telegram] Search a folder of notes with a local model",
+    "summary": "Use a disposable folder with a PDF and Markdown note that share a phrase you know. Try the toolkit’s aisearch command and check whether both files surface. This is a Linux-oriented terminal workflow with setup and a local llama.cpp service.",
+    "claims": [
+      {
+        "text": "The local-ai-toolkit aisearch command searches PDFs, documents, and notes using a local text model.",
+        "check": "features"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/dmytroportianka/local-ai-toolkit/main/README.md",
+        "kind": "official",
+        "quote": true
+      }
+    ]
+  },
+  {
+    "repository": "https://github.com/tirai-ai/ronce",
+    "license_url": "https://raw.githubusercontent.com/tirai-ai/ronce/main/LICENSE",
+    "permission_basis": "The first-party README expressly identifies the repository license as Apache 2.0. Use limited evidence from that README and independently describe the workflow. Credit the Ronce authors.",
+    "name": "[Telegram] Simulate the impact of a service outage on a demo map",
+    "summary": "Use Ronce’s bundled demo topology or create a small fictional dependency map. Pick a service and compare what the impact view predicts with the relationships you entered. Use the output to review dependencies as a team. Hands-on behavior is untested.",
+    "claims": [
+      {
+        "text": "Ronce can simulate potential failure impact using the dependency relationships recorded in its topology.",
+        "check": "features"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/tirai-ai/ronce/main/README.md",
+        "kind": "official",
+        "quote": true
+      }
+    ]
+  }
+]

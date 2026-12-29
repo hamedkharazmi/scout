@@ -112,12 +112,28 @@ Import your own @The_MissAI posts from local JSON with `scout ai memory import-x
 
 Use the [limited pilot procedure](docs/limited-pilot.md) for permitted, independently authored candidates and a bounded run under the existing Codex subscription.
 
+For an existing Ubuntu VPS, follow the [VPS deployment runbook](docs/vps-deployment.md) for preflight, isolated services, credential setup, SQLite migration, and restart checks.
+
+The [seven-day readiness plan](docs/continuous-pilot.md) covers source permissions, private recommendation alerts, queue limits, daily stats and provider recovery.
+
+[RSS/Atom intake and shared Codex limits](docs/feeds.md) describes the Phase 7.2 controls, authorization workflow and ten potential pilot feeds.
+
+Open **Daily limits** in the private bot or send `/limits`. Use `/limits candidates 200`, `/limits codex off` or `/limits investigations off` to change the UTC caps. The defaults are 200 candidate admissions per day and no local daily cap on shared Codex calls or investigation attempts. Codex still waits for confirmed included subscription allowance.
+
+Under **Sources**, manage Telegram channels by joined list or with `/source_add telegram @CHANNEL` and inspect their post counts and checkpoints. Add a saved X account with `/source_add x @HANDLE [SECONDS]`, then manage its monitoring preference and inspect its interval. X collection awaits provider verification and approval. [X provider and authentication](docs/x-collection.md)
+
+`scout x-quota` configures independent Free and delegated paid account budgets. Use `/x_allocate SOURCE_ID LABEL` in the private bot to assign a configured credential reference. This prepares allocation and accounting for a future X collector. [Configuration and permissions](docs/x-collection.md#free-and-delegated-paid-allocations)
+
+## Proxy channel relay
+
+The repository also contains a small Telegram relay that adds fresh proxy links to a recent post from a Telegram channel that shares X content. It uses its own service, Telegram session, and SQLite state. [Configuration and VPS setup](docs/proxy-relay.md)
+
 ## Verify Scout
 
 
 Run the automated suite with `uv run --no-project python -m unittest discover -s tests -v`. It uses synthetic Telegram objects, simulated Bot API calls, and temporary databases. For a live collector test on your own channel, follow [the test procedure](docs/telegram-collection.md#live-test-procedure).
 
-The live collector and bot tests passed under Ubuntu on WSL2 with an operator-controlled channel. Native Windows and VPS operation still need verification. [Collector results](docs/telegram-collection.md#live-test-results), [Bot results](docs/telegram-collection.md#bot-integration-checks)
+Live Telegram tests used an operator-controlled channel on Ubuntu under WSL2 and on the EC2 VPS. Native Windows operation still needs verification. [WSL2 collector and bot results](docs/telegram-collection.md#live-test-results) · [VPS operational results](docs/vps-deployment.md#7-operational-test-results)
 
 ## Project documents
 

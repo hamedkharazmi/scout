@@ -12,6 +12,13 @@ from .control import CONTROL_SCHEMA, Control, transaction
 from .editorial_store import EDITORIAL_SCHEMA, EditorialStore
 from .investigation_store import INVESTIGATION_SCHEMA, InvestigationStore
 from .local import prepare_database
+from .operations import OPERATIONS_SCHEMA
+from .feed_store import FEEDS_SCHEMA
+from .telegram_intake import TELEGRAM_AI_SCHEMA, TelegramIntake
+from .x_sources import X_SOURCES_SCHEMA
+from .x_quota import X_QUOTA_SCHEMA
+from .x_collection import X_COLLECTION_SCHEMA
+from .x_intake import X_AI_SCHEMA
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,7 @@ class Post:
     permalink: str
     links: tuple[str, ...]
     media: dict | None
+    forwarded: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,8 +99,12 @@ class Store:
     def __init__(self, connection: sqlite3.Connection):
         self.db = connection
         self.db.row_factory = sqlite3.Row
+        self._migrate_provenance()
+        self._migrate_x_accounts()
         self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.executescript(SCHEMA + CONTROL_SCHEMA + EDITORIAL_SCHEMA + INVESTIGATION_SCHEMA)
+        self.db.executescript(SCHEMA + CONTROL_SCHEMA + EDITORIAL_SCHEMA + INVESTIGATION_SCHEMA
+                              + OPERATIONS_SCHEMA + FEEDS_SCHEMA + X_SOURCES_SCHEMA + X_QUOTA_SCHEMA
+                              + X_COLLECTION_SCHEMA)
         with transaction(self.db):
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(telegram_sources)")}
             for column in ("removed", "notifications"):
@@ -105,10 +117,58 @@ class Store:
             if "retry_canceled" not in columns:
                 self.db.execute("ALTER TABLE telegram_notifications ADD COLUMN retry_canceled INTEGER NOT NULL DEFAULT 0")
         self.control = Control(self.db)
+        self.db.executescript(TELEGRAM_AI_SCHEMA + X_AI_SCHEMA)
+        self.telegram_intake = TelegramIntake(self.db)
         self.editorial = EditorialStore(self.db)
         self.investigation = InvestigationStore(self.db)
         self.editorial.initialize_rules()
         self.editorial.memory.initialize()
+
+    def _migrate_provenance(self):
+        legacy = "SELECT sql FROM sqlite_schema WHERE name=? AND instr(sql, 'authorized_x')=0"
+        tables = (("editorial_inputs", EDITORIAL_SCHEMA), ("investigation_jobs", INVESTIGATION_SCHEMA))
+        if not any(self.db.execute(legacy, (table,)).fetchone() for table, _ in tables):
+            return
+        self.db.execute("PRAGMA foreign_keys=OFF")
+        with transaction(self.db):
+            for table, schema in tables:
+                if not self.db.execute(legacy, (table,)).fetchone():
+                    continue
+                start = f"CREATE TABLE IF NOT EXISTS {table} ("
+                definition = schema.split(start, 1)[1].split("\n);", 1)[0]
+                temporary = f"{table}_provenance_upgrade"
+                self.db.execute(f"CREATE TABLE {temporary} ({definition}\n)")
+                columns = [row[1] for row in self.db.execute(f"PRAGMA table_info({temporary})")]
+                if columns != [row[1] for row in self.db.execute(f"PRAGMA table_info({table})")]:
+                    raise sqlite3.IntegrityError("Unexpected Scout provenance schema")
+                columns = ",".join(columns)
+                self.db.execute(f"INSERT INTO {temporary} ({columns}) SELECT {columns} FROM {table}")
+                self.db.execute(f"DROP TABLE {table}")
+                self.db.execute(f"ALTER TABLE {temporary} RENAME TO {table}")
+            if self.db.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("Scout provenance migration did not preserve relationships")
+
+    def _migrate_x_accounts(self):
+        row = self.db.execute(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='x_provider_accounts'"
+        ).fetchone()
+        if not row or "UNIQUE CHECK (plan" not in row[0]:
+            return
+        self.db.execute("PRAGMA foreign_keys=OFF")
+        with transaction(self.db):
+            start = "CREATE TABLE IF NOT EXISTS x_provider_accounts ("
+            definition = X_QUOTA_SCHEMA.split(start, 1)[1].split("\n);", 1)[0]
+            temporary = "x_provider_accounts_multi_upgrade"
+            self.db.execute(f"CREATE TABLE {temporary} ({definition}\n)")
+            columns = [r[1] for r in self.db.execute(f"PRAGMA table_info({temporary})")]
+            if columns != [r[1] for r in self.db.execute("PRAGMA table_info(x_provider_accounts)")]:
+                raise sqlite3.IntegrityError("Unexpected x_provider_accounts schema")
+            cols = ",".join(columns)
+            self.db.execute(f"INSERT INTO {temporary} ({cols}) SELECT {cols} FROM x_provider_accounts")
+            self.db.execute("DROP TABLE x_provider_accounts")
+            self.db.execute(f"ALTER TABLE {temporary} RENAME TO x_provider_accounts")
+            if self.db.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("x_provider_accounts migration did not preserve relationships")
 
     def sources(self, *, counts=False) -> list[Source]:
         query = """
@@ -185,7 +245,7 @@ class Store:
                 ).fetchone() is None
             ):
                 return False
-            self._insert_posts(posts)
+            self._insert_posts(posts, backfill=True)
             if remaining:
                 self.db.execute(
                     "UPDATE telegram_backfills SET before_id = ?, remaining = ? WHERE channel_id = ?",
@@ -211,13 +271,13 @@ class Store:
                 (time.time() + seconds,),
             )
 
-    def _insert_posts(self, posts, *, notify=False):
+    def _insert_posts(self, posts, *, notify=False, backfill=False):
         insert = """
             INSERT INTO telegram_posts VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (channel_id, message_id) DO NOTHING
         """
-        values = (
-            (
+        for post in posts:
+            row = (
                 post.channel_id,
                 post.message_id,
                 post.posted_at.astimezone(UTC).isoformat(),
@@ -226,13 +286,10 @@ class Store:
                 json.dumps(post.links),
                 json.dumps(post.media) if post.media is not None else None,
             )
-            for post in posts
-        )
-        if not notify:
-            self.db.executemany(insert, values)
-            return
-        for row in values:
-            if self.db.execute(insert, row).rowcount:
+            inserted = self.db.execute(insert, row).rowcount
+            if not post.forwarded and (inserted or backfill):
+                self.telegram_intake.observe(post.channel_id, post.message_id, post.text, backfill=backfill)
+            if inserted and notify:
                 self.control.enqueue_notifications(row[0], row[1])
 
 

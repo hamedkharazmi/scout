@@ -31,7 +31,17 @@ class CodexIsolation:
         self.auth_file = (self.dedicated or cache) / "auth.json"
         private_file(self.auth_file)
 
-    def command(self, directory: Path, args: list[str]):
+    def command(self, directory: Path, args: list[str], *, image_dir: Path | None = None):
+        return self._command(directory, args, False, image_dir=image_dir)
+
+    def auth_refresh_command(self,directory: Path,args: list[str]):
+        if self.dedicated is None:
+            raise ScoutError("A dedicated Codex sign-in directory is required for automatic refresh.")
+        private_directory(self.dedicated)
+        private_file(self.auth_file)
+        return self._command(directory,args,True)
+
+    def _command(self,directory: Path,args: list[str],refresh_auth: bool, *, image_dir: Path | None = None):
         command = [
             self.bwrap, "--die-with-parent", "--unshare-user", "--unshare-pid",
             "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL",
@@ -47,10 +57,16 @@ class CodexIsolation:
             "--bind", str(directory), "/work",
             "--chdir", "/work",
         ]
-        command.extend(("--dir", "/account"))
-        if self.auth_file.is_file():
-            private_file(self.auth_file)
-            command.extend(("--ro-bind", str(self.auth_file), "/account/auth.json"))
+        if refresh_auth:
+            # Only the trusted account refresh RPC gets a writable dedicated sign-in directory.
+            command.extend(("--bind",str(self.dedicated),"/account"))
+        else:
+            command.extend(("--dir", "/account"))
+            if self.auth_file.is_file():
+                private_file(self.auth_file)
+                command.extend(("--ro-bind", str(self.auth_file), "/account/auth.json"))
+            if image_dir is not None:
+                command.extend(("--bind", str(image_dir), "/account/generated_images"))
         return [*command, "--", "/program/codex", *args]
 
 

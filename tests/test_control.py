@@ -57,6 +57,21 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                 store.control.set_state("connected")
                 self.assertFalse(store.control.select_joined(CHANNEL))
 
+    def test_handle_selection_uses_joined_identity_and_replays_without_reenabling(self):
+        with open_store(self.path) as store, patch("scout.control.time.time", return_value=1000):
+            control = store.control
+            control.record_catalog([JoinedChannel(CHANNEL, "Synthetic", "Fixture_One", 8)])
+            with self.assertRaisesRegex(ScoutError, "fresh joined"):
+                control.select_joined_handle("@Fixture_One")
+            control.set_state("connected")
+            with self.assertRaisesRegex(ScoutError, "Join this broadcast"):
+                control.select_joined_handle("@other_channel")
+            self.assertEqual(control.select_joined_handle("@FIXTURE_ONE"), CHANNEL)
+            self.assertEqual(control.source_progress(CHANNEL)["checkpoint"], 8)
+            control.change_source(CHANNEL, "disable")
+            self.assertEqual(control.select_joined_handle("fixture_one"), CHANNEL)
+            self.assertFalse(control.can_collect(CHANNEL))
+
     def test_outbox_requires_both_switches_and_never_requeues_ambiguous_sends(self):
         with open_store(self.path) as store, open_store(self.path) as bot:
             self.select(store)

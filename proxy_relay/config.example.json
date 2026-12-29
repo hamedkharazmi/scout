@@ -1,0 +1,12 @@
+{
+  "proxy_sources": [1000000001, 1000000002],
+  "x_sources": [1000000003, 1000000004],
+  "destination": 1000000005,
+  "keywords": [],
+  "proxy_max_age_hours": 12,
+  "x_max_age_hours": 48,
+  "messages_per_source": 30,
+  "include_photos": false,
+  "include_videos": false,
+  "publish_enabled": false
+}

@@ -1,0 +1,19 @@
+[Unit]
+Description=Scout private Telegram bot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=5min
+StartLimitBurst=4
+
+[Service]
+Type=exec
+ProtectKernelTunables=yes
+LoadCredential=bot-token:/etc/scout/credentials/bot-token
+LoadCredential=bot-user-ids:/etc/scout/credentials/bot-user-ids
+InaccessiblePaths=-/var/lib/scout/codex -/var/lib/scout/telegram -/var/lib/scout/backups
+ExecStart=/bin/sh /opt/scout/app/deploy/with-credentials.sh bot bot
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target

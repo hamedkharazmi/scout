@@ -1,6 +1,7 @@
 """Local editorial examples and bounded retrieval for independently authored inputs."""
 
 import json
+import math
 import sqlite3
 import time
 from collections import defaultdict
@@ -189,7 +190,7 @@ class EditorialMemory:
                 return False
             raise
 
-    def import_x(self, payload):
+    def import_x(self, payload, *, allow_analytics_merge=False):
         rows = read_import(payload)
         added, snapshots, updates = 0, 0, 0
         with transaction(self.db):
@@ -202,8 +203,10 @@ class EditorialMemory:
                                      json_text(benefits), json_text(entities), stamp, time.time(), ACCOUNT))
                     added += 1
                 else:
-                    if row["text"] != text or row["published_at"] != published or any(
-                        old and new and old != new for old, new in ((row["reply_to_id"], reply), (row["conversation_id"], conversation))
+                    if not allow_analytics_merge and (
+                        row["text"] != text or row["published_at"] != published or any(
+                            old and new and old != new for old, new in ((row["reply_to_id"], reply), (row["conversation_id"], conversation))
+                        )
                     ):
                         raise ScoutError(f"Archive contains conflicting original data for post {identifier}.")
                     merged = [json_text(list(dict.fromkeys([*json.loads(row[key]), *items])))
@@ -302,7 +305,7 @@ class EditorialMemory:
     def _feedback_source(self, origin, target_id):
         if origin == "candidate":
             row = self.db.execute("""SELECT i.id, i.name, i.text, r.evaluation FROM editorial_jobs j
-                JOIN editorial_inputs i ON i.id = j.input_id AND i.provenance='independent_fixture'
+                JOIN editorial_inputs i ON i.id = j.input_id
                 LEFT JOIN editorial_results r ON r.job_id=j.id WHERE j.id=?""", (target_id,)).fetchone()
             if row:
                 value = json.loads(row["evaluation"]) if row["evaluation"] else {}
@@ -310,7 +313,7 @@ class EditorialMemory:
         elif origin == "investigation":
             row = self.db.execute("""SELECT j.editorial_id, j.name, j.candidate, j.digest FROM investigation_jobs j
                 JOIN investigation_reports r ON r.job_id=j.id
-                WHERE j.id=? AND j.provenance='independent_fixture'""", (target_id,)).fetchone()
+                WHERE j.id=?""", (target_id,)).fetchone()
             if row:
                 if row["editorial_id"]:
                     return self._feedback_source("candidate", row["editorial_id"])
@@ -336,6 +339,10 @@ class EditorialMemory:
         subject, name, text, category = source
         self.db.execute("""INSERT INTO memory_feedback(origin,target_id,subject,user_id,action,feedback,decided_at,legacy_id)
             VALUES(?,?,?,?,?,?,?,?)""", (origin, target_id, subject, user_id, action, feedback, decided_at, legacy_id))
+        if subject.startswith("input:") and self.db.execute(
+            "SELECT 1 FROM editorial_inputs WHERE id=? AND provenance<>'independent_fixture'", (subject[6:],)
+        ).fetchone():
+            return
         clean, features = candidate_features(text, name, category)
         # Written feedback stays local. Models see the typed outcome and independently authored example.
         self._index("review", subject, action, name, clean, features)
@@ -399,7 +406,8 @@ class EditorialMemory:
             if task:
                 relevance += 10 * min(len(shared_details - {"local_execution"}), 2)
             shared_categories = set(context["categories"]) & set(features["categories"])
-            rank = relevance + bool(shared_categories) * 2 + seen[row["id"]]
+            engagement_boost = self._engagement_boost(row["id"]) if row["origin"] == "published" else 0.0
+            rank = relevance + bool(shared_categories) * 2 + seen[row["id"]] + engagement_boost
             coverage = ("exact_text" if exact else "same_source_url" if resources
                         else "previously_covered_entity" if shared_entities
                         else "similar_text" if similarity >= 0.45 and lexical >= MIN_MEMORY_RELEVANCE else None)
@@ -409,6 +417,23 @@ class EditorialMemory:
             ranked.append(MemoryMatch(row, relevance, rank, coverage, anchors))
         ranked.sort(key=lambda entry: (-entry.rank, -entry.row["id"]))
         return self._pack(ranked, limit, budget)
+
+    def _engagement_boost(self, example_id):
+        """Small bounded tie-breaker favoring proven high-bookmark/high-reach posts."""
+        rows = self.db.execute("""SELECT m.data FROM memory_example_posts ep
+            JOIN memory_x_metrics m ON m.post_id = ep.post_id
+            WHERE ep.example_id = ?""", (example_id,)).fetchall()
+        if not rows:
+            return 0.0
+        best = 0.0
+        for (raw,) in rows:
+            try:
+                data = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            signal = 2.0 * (data.get("bookmarks", 0) or 0) + (data.get("likes", 0) or 0) + (data.get("views", 0) or 0) / 200.0
+            best = max(best, signal)
+        return min(12.0, math.log1p(best) * 1.4) if best > 0 else 0.0
 
     def _shortlist(self, context, aliases):
         weights = {}

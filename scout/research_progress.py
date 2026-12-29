@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS research_events (
     cached_input_tokens INTEGER,
     error TEXT
 );
+CREATE TABLE IF NOT EXISTS research_pauses (
+    job_id INTEGER PRIMARY KEY REFERENCES research_sessions(job_id), paused_at REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS research_events_job ON research_events (job_id, kind, target);
 CREATE TABLE IF NOT EXISTS research_native_searches (
     event_id INTEGER PRIMARY KEY REFERENCES research_events(id),
@@ -100,10 +103,18 @@ class ResearchProgress:
 
     def begin(self, job_id, limits):
         with self.db:
+            now = time.time()
             self.db.execute("INSERT OR IGNORE INTO research_sessions (job_id, limits, expires_at) VALUES (?, ?, ?)",
-                            (job_id, json.dumps(asdict(limits)), time.time() + limits.seconds))
+                            (job_id, json.dumps(asdict(limits)), now + limits.seconds))
+            paused = self.db.execute("DELETE FROM research_pauses WHERE job_id=? RETURNING paused_at", (job_id,)).fetchone()
+            if paused:
+                self.db.execute("UPDATE research_sessions SET expires_at=expires_at+? WHERE job_id=?",
+                                (max(0, now - paused[0]), job_id))
         row = self.db.execute("SELECT * FROM research_sessions WHERE job_id = ?", (job_id,)).fetchone()
         return ResearchLimits(**json.loads(row["limits"])), row["expires_at"], json.loads(row["model_state"] or "null")
+
+    def pause(self, job_id, now):
+        self.db.execute("INSERT OR IGNORE INTO research_pauses SELECT job_id,? FROM research_sessions WHERE job_id=?", (now, job_id))
 
     def phase(self, job_id, phase, model_state=None, stop=None):
         with self.db:
@@ -160,8 +171,8 @@ class ResearchProgress:
         session = self.db.execute("SELECT limits, phase, stop FROM research_sessions WHERE job_id = ?", (job_id,)).fetchone()
         if not session:
             return None
-        totals = self.db.execute("""SELECT count(CASE WHEN kind = 'ai' THEN 1 END) AS ai_calls,
-            count(CASE WHEN kind = 'ai' AND target LIKE 'native:%' THEN 1 END) AS native_calls,
+        totals = self.db.execute("""SELECT count(CASE WHEN kind = 'ai' AND error IS NOT 'deferred' THEN 1 END) AS ai_calls,
+            count(CASE WHEN kind = 'ai' AND target LIKE 'native:%' AND error IS NOT 'deferred' THEN 1 END) AS native_calls,
             coalesce(sum(completed_events), 0) AS native_events,
             count(CASE WHEN kind = 'search' THEN 1 END) AS searches, count(DISTINCT CASE WHEN kind = 'page' THEN target END) AS pages,
             coalesce(sum(input_tokens), 0) AS input_tokens, coalesce(sum(output_tokens), 0) AS output_tokens,

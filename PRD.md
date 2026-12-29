@@ -34,7 +34,7 @@ Evaluate independently authored candidates and synthetic fixtures against versio
 
 ## Investigation and verification
 
-Eligible independently authored candidates can enter a separate investigation queue via editorial score thresholds and material claims, or an explicit operator request. Reports retain individual claims, attributable public evidence, limitations, and suggested next actions. Operator decisions and feedback are saved for review. Automated hands-on execution, publication, and Telegram-sourced AI analysis remain outside scope.
+Eligible independently authored candidates and content with documented downstream authorization can enter a separate investigation queue via editorial score thresholds and material claims, or an explicit operator request. Reports retain individual claims, attributable public evidence, limitations, and suggested next actions. Operator decisions and feedback are saved for review. Automated hands-on execution and publication remain outside scope.
 
 ## Editorial memory and learning
 

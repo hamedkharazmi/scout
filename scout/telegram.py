@@ -133,6 +133,7 @@ def normalize(entity, message) -> Post | None:
         f"https://t.me/c/{entity.id}/{message.id}",
         tuple(dict.fromkeys(urls)),
         details,
+        forwarded=message.fwd_from is not None,
     )
 
 

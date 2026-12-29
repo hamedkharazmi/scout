@@ -1,0 +1,11 @@
+[Unit]
+Description=Private online snapshot of Scout SQLite
+ConditionPathExists=/var/lib/scout/state/scout.sqlite3
+
+[Service]
+Type=oneshot
+ProtectKernelTunables=yes
+PrivateNetwork=yes
+InaccessiblePaths=-/var/lib/scout/telegram -/var/lib/scout/codex
+ExecStart=/opt/scout/venv/bin/python /opt/scout/app/deploy/snapshot.py /var/lib/scout/state/scout.sqlite3 /var/lib/scout/backups --keep 7
+TimeoutStartSec=3min

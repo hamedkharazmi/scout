@@ -1,0 +1,21 @@
+[Unit]
+Description=Scout Telegram collector
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=5min
+StartLimitBurst=4
+
+[Service]
+Type=exec
+ProtectKernelTunables=yes
+Environment=SCOUT_TELEGRAM_SESSION_PATH=/var/lib/scout/telegram/scout.session
+LoadCredential=telegram-api-id:/etc/scout/credentials/telegram-api-id
+LoadCredential=telegram-api-hash:/etc/scout/credentials/telegram-api-hash
+InaccessiblePaths=-/var/lib/scout/codex -/var/lib/scout/backups
+ExecStart=/bin/sh /opt/scout/app/deploy/with-credentials.sh collector monitor
+Restart=on-failure
+RestartSec=15s
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify Scout Codex CLI and authentication without inference
+
+[Service]
+Type=oneshot
+Environment=SCOUT_CODEX_HOME=/var/lib/scout/codex SCOUT_CODEX_BIN=/opt/scout/codex/bin/codex
+ReadOnlyPaths=/var/lib/scout/codex
+InaccessiblePaths=-/var/lib/scout/telegram -/var/lib/scout/backups
+ExecStart=/opt/scout/venv/bin/python /opt/scout/app/deploy/host-check.py --codex
+TimeoutStartSec=30s

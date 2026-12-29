@@ -1,11 +1,15 @@
 """Run bounded editorial jobs independently of collection and bot polling."""
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import asdict
 from time import monotonic
 
 from .editorial_store import EditorialStore
+from .operations import Operations
 from .providers import BatchItem, Provider, ProviderError, valid_evaluation
+from .telegram_intake import TelegramIntake
+from .x_intake import admit_x
 
 
 async def run_worker(
@@ -16,8 +20,12 @@ async def run_worker(
     async def heartbeat():
         while True:
             hold = store.provider_hold(provider.name)
+            gate = getattr(provider, "gate", None)
+            if hold is None and gate is not None and gate.blocked():
+                hold = "shared allowance or budget hold"
             enabled = store.status()["enabled"]
-            state = f"{provider.name} · {hold or (store.budget_block() or 'ready' if enabled else 'paused')}"
+            operating = enabled and not Operations(store.db).expired()
+            state = f"{provider.name} · {hold or (store.budget_block() or 'ready' if operating else 'paused')}"
             store.set_state(state)
             await asyncio.sleep(5)
 
@@ -33,8 +41,15 @@ async def run_worker(
 
 
 async def consume(store: EditorialStore, provider: Provider, *, once: bool, batch_size: int, max_wait: float):
+    telegram = TelegramIntake(store.db)
     while True:
-        work = store.claim_batch(provider.name, batch_size, max_wait, flush=once)
+        gate = getattr(provider, "gate", None)
+        if gate is not None and not gate.available():
+            work = ()
+        else:
+            admit_x(store.db, store)
+            telegram.admit(store)
+            work = store.claim_batch(provider.name, batch_size, max_wait, flush=once)
         if not work:
             if once:
                 return
@@ -47,12 +62,15 @@ async def consume(store: EditorialStore, provider: Provider, *, once: bool, batc
 
         try:
             payloads = store.batch_payloads(work)
-            if len(work) == 1:
-                value = await provider.evaluate(payloads[0])
-                results, errors, usage = {work[0].id: value.evaluation}, {}, value.usage
-            else:
-                value = await provider.evaluate_batch([BatchItem(item.id, payload) for item, payload in zip(work, payloads, strict=True)])
-                results, errors, usage = value.results, value.errors, value.usage
+            if not store.authorized(work):
+                raise ProviderError("deferred")
+            with gate.eligibility(lambda: store.authorized(work)) if gate else nullcontext():
+                if len(work) == 1:
+                    value = await provider.evaluate(payloads[0])
+                    results, errors, usage = {work[0].id: value.evaluation}, {}, value.usage
+                else:
+                    value = await provider.evaluate_batch([BatchItem(item.id, payload) for item, payload in zip(work, payloads, strict=True)])
+                    results, errors, usage = value.results, value.errors, value.usage
             verified = {}
             rejected = {}
             for item in work:

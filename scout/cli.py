@@ -8,15 +8,19 @@ import os
 import signal
 import sqlite3
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .collection import backfill, monitor
 from .editorial_cli import add_parser as add_editorial_parser, run_command as run_editorial_command
+from .feed_cli import add_parser as add_feed_parser, run as run_feed_command
 from .investigation_cli import add_parser as add_investigation_parser, run_command as run_investigation_command
 from .local import ScoutError, TelegramConfig, exclusive_use, prepare_database
+from .operations import Operations
 from .store import Store, open_store
 from .telegram import AuthorizationRequired, RateLimited, SourceUnavailable, TelegramCollector
+from .x_cli import add_parser as add_x_quota_parser, run as run_x_quota
+from .x_cli import run_collector as run_x_collector
 
 
 def positive_int(value: str) -> int:
@@ -50,6 +54,19 @@ def parser() -> argparse.ArgumentParser:
     actions.add_parser("add", help="select a joined broadcast channel").add_argument("channel_id", type=positive_int)
     actions.add_parser("remove", help="stop monitoring a channel").add_argument("channel_id", type=positive_int)
 
+    permissions = commands.add_parser("telegram-ai", help="manage downstream permission for collected Telegram text")
+    grants = permissions.add_subparsers(dest="grant_action", required=True)
+    grants.add_parser("list", help="list grants and intake counts without message bodies")
+    grants.add_parser("revoke", help="stop downstream use for a channel").add_argument("channel_id", type=positive_int)
+    grant = grants.add_parser("authorize", help="record a reviewed, channel-specific downstream permission")
+    grant.add_argument("channel_id", type=positive_int)
+    grant.add_argument("--basis", required=True, help="reference to the documented permission and retention decision")
+    grant.add_argument("--since", required=True, type=utc_date, help="inclusive message time")
+    grant.add_argument("--until", required=True, type=utc_date, help="exclusive message time")
+    grant.add_argument("--expires", required=True, type=utc_date, help="end of processing and delivery permission")
+    grant.add_argument("--permitted", required=True, action="store_true",
+                       help="attest that the exact use and retention have a documented basis")
+
     history = commands.add_parser("backfill", help="collect older posts for a selected channel")
     history.add_argument("channel_id", type=positive_int)
     history.add_argument("--limit", type=positive_int, default=20, help="maximum eligible posts (default 20)")
@@ -60,6 +77,23 @@ def parser() -> argparse.ArgumentParser:
     watch.add_argument("--interval", type=positive_int, default=300, help="seconds between reconciliations (default 300)")
     add_editorial_parser(commands, positive_int)
     add_investigation_parser(commands, positive_int)
+    add_feed_parser(commands, positive_int, utc_date)
+    add_x_quota_parser(commands, positive_int)
+    ops = commands.add_parser("ops", help="manage bounded operations and UTC counters").add_subparsers(dest="ops_action", required=True)
+    ops.add_parser("status")
+    daily = ops.add_parser("day", help="show operational counts for a UTC day")
+    daily.add_argument("--date", type=date.fromisoformat)
+    limits = ops.add_parser("configure")
+    limits.add_argument("--editorial-queue", type=int)
+    limits.add_argument("--research-queue", type=int)
+    limits.add_argument("--admissions", type=int, help="maximum unique editorial admissions per UTC day")
+    limits.add_argument("--codex-calls", type=int, help="shared Codex execution budget per UTC day")
+    limits.add_argument("--investigations", type=int, help="investigation attempts per UTC day (0 removes the cap)")
+    limits.add_argument("--auto-recover", choices=("on", "off"))
+    deadline = limits.add_mutually_exclusive_group()
+    deadline.add_argument("--stop-at", type=utc_date)
+    deadline.add_argument("--clear-stop", action="store_true")
+    ops.add_parser("recover-codex", help="check included usage for held Codex queues without inference")
     return root
 
 
@@ -148,6 +182,29 @@ def main(argv=None) -> int:
     data_dir = Path(os.environ.get("SCOUT_DATA_DIR") or default_dir).expanduser().absolute()
     db_path = data_dir / "scout.sqlite3"
     try:
+        if args.command == "telegram-ai":
+            with open_store(db_path) as store:
+                intake = store.telegram_intake
+                if args.grant_action == "authorize":
+                    grant_id = intake.authorize(args.channel_id, args.basis, args.since, args.until, args.expires)
+                    print(f"Telegram AI grant #{grant_id} recorded for channel {args.channel_id}.")
+                elif args.grant_action == "revoke":
+                    print("Telegram AI permission revoked." if intake.revoke(args.channel_id) else "No current grant.")
+                else:
+                    print(json.dumps(intake.status(), indent=2))
+            return 0
+        if args.command == "ops":
+            run_operations(args, data_dir, db_path)
+            return 0
+        if args.command == "feeds":
+            run_feed_command(args, data_dir, db_path, run_with_signals)
+            return 0
+        if args.command == "x-quota":
+            run_x_quota(args, db_path)
+            return 0
+        if args.command == "x":
+            run_x_collector(args, data_dir, db_path)
+            return 0
         if args.command == "research":
             run_investigation_command(args, data_dir, db_path, run_with_signals)
             return 0
@@ -199,3 +256,21 @@ def main(argv=None) -> int:
     except Exception:
         print("Scout stopped after an unexpected error.", file=sys.stderr)
         return 1
+
+
+def run_operations(args, data_dir, db_path):
+    if args.ops_action == "recover-codex":
+        from .codex_allowance import recover_allowance
+
+        with exclusive_use(data_dir / "scout.allowance.lock"), open_store(db_path) as store:
+            print(asyncio.run(recover_allowance(store, data_dir)))
+        return
+    with open_store(db_path) as store:
+        ops = Operations(store.db)
+        if args.ops_action == "configure":
+            ops.configure(editorial_queue=args.editorial_queue, research_queue=args.research_queue,
+                          deadline=args.stop_at.timestamp() if args.stop_at else None, clear_deadline=args.clear_stop,
+                          auto_recover=None if args.auto_recover is None else args.auto_recover == "on",
+                          admissions=args.admissions, codex_calls=args.codex_calls, investigations=args.investigations)
+        value = ops.daily(args.date or datetime.now(UTC).date()) if args.ops_action == "day" else ops.settings()
+        print(json.dumps(value, indent=2))

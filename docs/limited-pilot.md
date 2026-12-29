@@ -43,4 +43,26 @@ Scout starts with supplied eligible URLs. Native search provides discovery leads
 
 After the first run, compare queue state and usage before resuming. Confirm that a retry of a submitted draft leaves one editorial job and that a worker restart does not duplicate completed work. If evidence remains unavailable because a site is unapproved, assess the exact URL before granting permission. If a provider hold or budget stops progress, preserve the job and resume after the allowance is available. Disable new processing with `scout ai disable` and `scout research disable` when the pilot ends. Existing job and review records stay available. [Investigation controls and recovery](investigation.md)
 
-The current development host passed Scout's isolated CLI and ChatGPT authentication check with no model request. This verifies startup on the development host. Target VPS permissions, connectivity, sustained quota headroom and live recovery with authorized pilot inputs still need the bounded run above.
+## Phase 6.2 EC2 pilot
+
+On 2026-12-11 the authorized ChatGPT Plus session reported 100% short-window allowance and 69% longer-window allowance after the reset, with no additional credits. The owner approved using Plus for this pilot. The VPS ran the deployed systemd workers sequentially with one three-item editorial batch and a limit of one investigation. The operator posted independently authored copies in the controlled channel, and Scout collected all three. The private bot admitted the original local drafts by ID. No Telegram-derived content entered the model calls.
+
+| Candidate | Relevance / usefulness / novelty | Editorial decision | Investigation |
+| --- | ---: | --- | --- |
+| 21, offline captions with sherpa-onnx | 94 / 87 / 74 | Investigate | Automatically routed to report 15. Documentation supports offline streaming recognition. CPU-only real-time performance on a Raspberry Pi 4 remains unverified. |
+| 22, exaggerated Chrome Prompt API offer | 63 / 23 / 25 | Discard | The editorial stage flagged device and setup claims. Official Chrome documentation specifies device requirements and an initial model download. |
+| 23, generic AI announcement | 18 / 2 / 4 | Discard | The announcement offered no concrete release, access change or workflow. |
+
+Profile v2 applied to all three drafts. The memory gate selected zero excerpts and supplied one prior-coverage signal for Chrome. The model cited that signal when assessing novelty. The investigation fetched the two supplied URLs first and stored them as evidence IDs 23 and 24. One completed cached native search returned 12 URLs. Scout retained these as leads, including normalized GitHub metadata links, and based the supported verdict on a stored passage from the official documentation. No hands-on claim or independent corroboration was recorded. [sherpa-onnx documentation](https://k2-fsa.github.io/sherpa/onnx/) · [GitHub repository metadata](https://api.github.com/repos/k2-fsa/sherpa-onnx) · [Chrome Prompt API documentation](https://developer.chrome.com/docs/ai/prompt-api)
+
+| Stage | Codex calls | Reported input / output | Cached input included | Worker wall time | Peak worker cgroup memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Editorial | 1 | 11,299 / 560 | 0 | 16 s | 129 MiB |
+| Research | 2 | 34,685 / 685 | 21,248 | 26 s | 116 MiB |
+| Total | 3 | 45,984 / 1,245 | 21,248 | 42 s | Sequential workers |
+
+Candidate 21 went from submission to completed report in 499 seconds, including the wait for the provider reset. Available host RAM stayed above 2.57 GiB, and free root disk stayed above 1.30 GiB. The hourly disk warning is active at 500 MiB in the Scout journal. The two source reads used public HTTPS and Tavily remained disabled.
+
+The operator opened the report through the private bot and rejected investigation 15. A fresh process found the saved decision and retrieved it as an example for a related offline-caption probe. An unrelated database-import probe omitted it. The probes queued no model calls, and profile v2 remained active. The current bot delivers recommendations on demand through `/candidate` and its investigation view.
+
+The live run encountered no provider limit. All 134 automated tests passed, including an analysis limit retaining a partial report and a native search limit holding subsequent work. Both workers and automatic admission are disabled after the run, with the pre-pilot budgets restored. Continuous operation remains gated on source permissions and sustained provider capacity.

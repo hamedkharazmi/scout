@@ -6,9 +6,13 @@ from dataclasses import asdict, dataclass, replace
 
 from .control import transaction
 from .editorial_memory import EditorialMemory
+from .feed_store import FeedStore, digest as source_digest
 from .local import ScoutError
-from .research import Candidate, MAX_DEPTH, ResearchDocument, Source, editorial_candidate, read_candidate
+from .operations import CODEX_RESEARCH_HOLD, Operations, QueueFull, utc_start
+from .recommendations import RECOMMENDATION_SCHEMA, Recommendations
+from .research import Candidate, MAX_DEPTH, ResearchDocument, ResearchFailure, Source, editorial_candidate, read_candidate
 from .research_progress import RESEARCH_PROGRESS_SCHEMA, ResearchProgress, reviewable_url
+from .source_permissions import ELIGIBLE_INPUT, ELIGIBLE_INVESTIGATION
 from .tavily import TAVILY_SCHEMA
 
 MAX_ATTEMPTS = 3
@@ -22,19 +26,19 @@ CREATE TABLE IF NOT EXISTS investigation_settings (
     usefulness INTEGER NOT NULL DEFAULT 70,
     depth INTEGER NOT NULL DEFAULT 3,
     max_depth INTEGER NOT NULL DEFAULT 6,
-    call_budget INTEGER NOT NULL DEFAULT 10,
+    call_budget INTEGER NOT NULL DEFAULT 0,
     request_budget INTEGER NOT NULL DEFAULT 25,
     ttl_seconds INTEGER NOT NULL DEFAULT 604800,
     CHECK (depth >= 1)
 );
-INSERT OR IGNORE INTO investigation_settings (id) VALUES (1);
+INSERT OR IGNORE INTO investigation_settings (id, call_budget) VALUES (1, 0);
 CREATE TABLE IF NOT EXISTS investigation_jobs (
     id INTEGER PRIMARY KEY,
     editorial_id INTEGER REFERENCES editorial_results(job_id),
     digest TEXT NOT NULL,
     name TEXT NOT NULL,
     candidate TEXT NOT NULL,
-    provenance TEXT NOT NULL CHECK (provenance = 'independent_fixture'),
+    provenance TEXT NOT NULL CHECK (provenance IN ('independent_fixture','authorized_feed','authorized_telegram','authorized_x')),
     state TEXT NOT NULL DEFAULT 'queued',
     depth INTEGER NOT NULL,
     ready_at REAL NOT NULL DEFAULT 0,
@@ -112,7 +116,7 @@ CREATE TABLE IF NOT EXISTS investigation_decisions (
     feedback TEXT,
     decided_at REAL NOT NULL
 );
-""" + RESEARCH_PROGRESS_SCHEMA + TAVILY_SCHEMA
+""" + RESEARCH_PROGRESS_SCHEMA + TAVILY_SCHEMA + RECOMMENDATION_SCHEMA
 
 
 @dataclass(frozen=True)
@@ -173,6 +177,8 @@ class InvestigationStore:
         data.update(dict(totals))
         data["hold"] = self.db.execute("SELECT max(until_at) FROM investigation_holds WHERE until_at > ?",
                                        (time.time(),)).fetchone()[0]
+        data["recovery_pending"] = bool(self.db.execute("""SELECT 1 FROM investigation_holds h CROSS JOIN operation_limits o
+            WHERE h.provider=? AND h.until_at<=? AND o.auto_recover=1""", (CODEX_RESEARCH_HOLD, time.time())).fetchone())
         return data
 
     @staticmethod
@@ -218,18 +224,21 @@ class InvestigationStore:
         return report
 
     def _eligible_editorial(self, editorial_id: int):
-        return self.db.execute("""
-            SELECT r.job_id, r.evaluation, i.name, i.text
+        return self.db.execute(f"""
+            SELECT r.job_id, r.evaluation, i.name,
+              CASE WHEN i.provenance='authorized_x' THEN
+                json_set(i.text,'$.summary',coalesce(json_extract(r.evaluation,'$.summary'),i.name))
+              ELSE i.text END AS text, i.id AS input_id, i.provenance
             FROM editorial_results r JOIN editorial_jobs j ON j.id = r.job_id
             JOIN editorial_inputs i ON i.id = j.input_id
-            WHERE r.job_id = ? AND i.provenance = 'independent_fixture'
+            WHERE r.job_id = ? AND {ELIGIBLE_INPUT}
         """, (editorial_id,)).fetchone()
 
     def request_editorial(self, editorial_id: int, request_key: str, deeper=False) -> tuple[int, bool]:
         with transaction(self.db):
             row = self._eligible_editorial(editorial_id)
             if row is None:
-                raise ScoutError("Choose a completed editorial ID from an independently authored fixture.")
+                raise ScoutError("Choose a completed editorial ID with current source authorization.")
             candidate = editorial_candidate(row["name"], row["text"], json.loads(row["evaluation"]))
             result = self._enqueue(candidate, editorial_id, request_key, deeper)
             self._link_editorial(editorial_id, result[0])
@@ -265,8 +274,8 @@ class InvestigationStore:
                 previous = self.db.execute("SELECT job_id FROM investigation_requests WHERE key = ?", (request_key,)).fetchone()
                 if previous:
                     return previous[0], False
-            row = self.db.execute("""SELECT editorial_id, candidate, state FROM investigation_jobs
-                WHERE id = ? AND provenance = 'independent_fixture'""", (job_id,)).fetchone()
+            row = self.db.execute(f"""SELECT editorial_id, candidate, state FROM investigation_jobs j
+                WHERE id = ? AND {ELIGIBLE_INVESTIGATION}""", (job_id,)).fetchone()
             if not row or row["state"] != "done":
                 raise ScoutError("Choose a completed investigation to add a reviewed URL.")
             candidate = read_candidate(json.loads(row["candidate"]))
@@ -284,7 +293,7 @@ class InvestigationStore:
                 approved_by = excluded.approved_by, approved_at = excluded.approved_at""", (target, url, kind, user_id, time.time()))
             return target, created
 
-    def _enqueue(self, candidate: Candidate, editorial_id, key, deeper, *, refresh=False):
+    def _enqueue(self, candidate: Candidate, editorial_id, key, deeper, *, refresh=False, priority=101):
         encoded = json.dumps(asdict(candidate))
         candidate = read_candidate(json.loads(encoded))
         if key:
@@ -293,6 +302,18 @@ class InvestigationStore:
                 return previous[0], False
         settings = self.settings()
         digest = candidate.fingerprint()
+        provenance = "independent_fixture"
+        if editorial_id is not None:
+            origin = self._eligible_editorial(editorial_id)
+            if origin is None:
+                raise ScoutError("Source authorization is inactive for this investigation.")
+            provenance = origin["provenance"]
+            if provenance == "authorized_feed":
+                digest = source_digest(f"authorized-feed:{origin['input_id']}:{digest}")
+            elif provenance == "authorized_telegram":
+                digest = source_digest(f"authorized-telegram:{origin['input_id']}:{digest}")
+            elif provenance == "authorized_x":
+                digest = source_digest(f"authorized-x:{origin['input_id']}:{digest}")
         existing = self.db.execute("""
             SELECT id, state, depth, checked_at FROM investigation_jobs WHERE digest = ?
             ORDER BY (state IN ('queued', 'running')) DESC, id DESC LIMIT 1
@@ -305,6 +326,7 @@ class InvestigationStore:
         if refresh and existing and self.progress.approval(existing["id"], candidate.sources[0].url) == candidate.sources[0].kind:
             created = False
         if created:
+            Operations(self.db).require_room("research")
             depth = settings["depth"]
             if deeper and existing:
                 depth = min(settings["max_depth"], max(depth, existing["depth"] + 1))
@@ -312,10 +334,13 @@ class InvestigationStore:
                     raise ScoutError("This investigation already reached the configured maximum depth.")
             job_id = self.db.execute("""
                 INSERT INTO investigation_jobs (editorial_id, digest, name, candidate, provenance, depth)
-                VALUES (?, ?, ?, ?, 'independent_fixture', ?)
-            """, (editorial_id, digest, candidate.name, encoded, depth)).lastrowid
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (editorial_id, digest, candidate.name, encoded, provenance, depth)).lastrowid
         else:
             job_id = existing["id"]
+        if created or existing["state"] == "queued":
+            self.db.execute("""INSERT INTO investigation_dispatch VALUES (?,?,?)
+                ON CONFLICT(job_id) DO UPDATE SET priority=max(priority,excluded.priority)""", (job_id, priority, time.time()))
         if key:
             self.db.execute("INSERT INTO investigation_requests VALUES (?, ?)", (key, job_id))
         return job_id, bool(created)
@@ -323,20 +348,25 @@ class InvestigationStore:
     def enqueue_qualified(self):
         with transaction(self.db):
             settings = self.settings()
-            if not settings["enabled"] or not settings["auto"]:
+            if not settings["enabled"] or not settings["auto"] or Operations(self.db).expired():
                 return
-            rows = self.db.execute("""
+            rows = self.db.execute(f"""
                 SELECT r.job_id, r.evaluation, i.name, i.text FROM editorial_results r
                 JOIN editorial_jobs j ON j.id = r.job_id JOIN editorial_inputs i ON i.id = j.input_id
-                WHERE i.provenance = 'independent_fixture'
+                WHERE {ELIGIBLE_INPUT}
                 AND NOT EXISTS (SELECT 1 FROM investigation_editorial_seen WHERE editorial_id = r.job_id)
-                ORDER BY r.job_id LIMIT 40
+                ORDER BY (json_extract(r.evaluation,'$.relevance_score') + json_extract(r.evaluation,'$.usefulness_score')) DESC,
+                         r.job_id LIMIT 40
             """).fetchall()
             for row in rows:
                 value = json.loads(row["evaluation"])
                 item = automatic_candidate(row["name"], row["text"], value, settings)
                 if item is not None:
-                    job_id, _ = self._enqueue(item, row["job_id"], None, False)
+                    priority = (value["relevance_score"] + value["usefulness_score"]) // 2
+                    try:
+                        job_id, _ = self._enqueue(item, row["job_id"], None, False, priority=priority)
+                    except QueueFull:
+                        continue
                     self._link_editorial(row["job_id"], job_id)
                 self.db.execute("INSERT INTO investigation_editorial_seen VALUES (?)", (row["job_id"],))
 
@@ -344,20 +374,23 @@ class InvestigationStore:
         with transaction(self.db):
             settings = self.settings()
             now = time.time()
-            if not settings["enabled"] or self.db.execute("""
+            if not settings["enabled"] or Operations(self.db).expired() or self.db.execute("""
                 SELECT 1 FROM investigation_holds WHERE provider = ? AND until_at > ?
             """, (provider, now)).fetchone():
                 return None
+            start = utc_start(now)
             if settings["call_budget"] and self.db.execute("""
-                SELECT count(*) FROM investigation_attempts WHERE started_at >= ?
-            """, (self.utc_day(),)).fetchone()[0] >= settings["call_budget"]:
+                SELECT count(*) FROM investigation_attempts WHERE started_at >= ? AND started_at < ?
+            """, (start, start + 86_400)).fetchone()[0] >= settings["call_budget"]:
                 return None
             while True:
-                row = self.db.execute("""
-                SELECT id, attempts, depth, candidate FROM investigation_jobs
-                WHERE state = 'queued' AND ready_at <= ? AND provenance = 'independent_fixture'
-                ORDER BY ready_at, id LIMIT 1
-                """, (now,)).fetchone()
+                row = self.db.execute(f"""
+                SELECT j.id, j.attempts, j.depth, j.candidate FROM investigation_jobs j
+                LEFT JOIN investigation_dispatch d ON d.job_id=j.id
+                WHERE state = 'queued' AND ready_at <= ? AND {ELIGIBLE_INVESTIGATION}
+                ORDER BY CASE WHEN coalesce(d.enqueued_at, 0) < ? THEN 102 ELSE d.priority END DESC,
+                    j.ready_at, j.id LIMIT 1
+            """, (now, now - 86_400)).fetchone()
                 if not row:
                     return None
                 try:
@@ -374,6 +407,18 @@ class InvestigationStore:
                 INSERT INTO investigation_attempts (job_id, provider, started_at) VALUES (?, ?, ?)
             """, (row["id"], provider, now)).lastrowid
             return ResearchJob(row["id"], attempt, row["attempts"] + 1, depth, candidate)
+
+    def authorized(self, job_id):
+        return self.db.execute(f"SELECT 1 FROM investigation_jobs j WHERE j.id=? AND {ELIGIBLE_INVESTIGATION}", (job_id,)).fetchone() is not None
+
+    def candidate_url_permitted(self, job, url, reviewed):
+        if not self.authorized(job.id):
+            raise ResearchFailure("provider_deferred")
+        row = self.db.execute("""SELECT j.provenance,e.input_id FROM investigation_jobs j
+            LEFT JOIN editorial_jobs e ON e.id=j.editorial_id WHERE j.id=?""", (job.id,)).fetchone()
+        return (row["provenance"] == "independent_fixture" or url in reviewed or self.progress.approval(job.id, url)
+                or not any(item.url == url for item in job.candidate.sources)
+                or (row["provenance"] == "authorized_feed" and FeedStore(self.db).evidence_permitted(row["input_id"], url)))
 
     def reserve_fetch(self, job: ResearchJob) -> bool:
         with transaction(self.db):
@@ -418,7 +463,25 @@ class InvestigationStore:
         with transaction(self.db):
             if not self._finish(job, duration_ms, None):
                 return
+            missing = []
+            for claim in report["claims"]:
+                if claim["status"] == "supported" and not self._has_validated_support(job.id, claim):
+                    claim.update(status="unverified", reason="No validated passage establishes this claim.",
+                                 independent_corroboration=False)
+                    missing.append(f"What evidence can resolve this claim? {claim['text']}")
+            if missing:
+                report["incomplete"] = True
+                report["questions"] = list(dict.fromkeys([*report.get("questions", []), *missing]))
+                if report.get("next_action") != "review_contradiction":
+                    report["next_action"] = "seek_evidence"
+                if not any(claim["status"] == "supported" for claim in report["claims"]):
+                    report["practical_value"] = "No practical capability was confirmed by the reviewed material."
             report["verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            origin = self.db.execute("""SELECT p.permalink FROM investigation_jobs j
+                JOIN editorial_jobs e ON e.id=j.editorial_id JOIN telegram_ai_posts t ON t.input_id=e.input_id
+                JOIN telegram_posts p USING(channel_id,message_id) WHERE j.id=?""", (job.id,)).fetchone()
+            if origin:
+                report["original_source"] = origin["permalink"]
             self.db.execute("INSERT INTO investigation_reports VALUES (?, ?)", (job.id, json.dumps(report)))
             for claim in report["claims"]:
                 claim_id = self.db.execute("""
@@ -431,6 +494,39 @@ class InvestigationStore:
             self.db.execute("UPDATE investigation_jobs SET state = 'done', checked_at = ?, error = NULL WHERE id = ?",
                             (time.time(), job.id))
             self.db.execute("DELETE FROM investigation_progress WHERE job_id = ?", (job.id,))
+            self._recommend(job.id, report)
+
+    def _has_validated_support(self, job_id, claim):
+        if claim.get("evidence_needed"):
+            return False
+        for item in claim["evidence"]:
+            if (item.get("kind") not in ("official", "independent") or item.get("relation") != "support"
+                    or item.get("current") is not True):
+                continue
+            if item.get("method") != "ai_document_review":
+                if item.get("approved_match_rule") is True:
+                    return True
+                continue
+            passage_id = item.get("passage_id")
+            if (item.get("direct_claim_match") is True and item.get("quality") == "factual"
+                    and type(passage_id) is int and passage_id > 0
+                    and type(item.get("evidence_id")) is int and self.db.execute("""
+                        SELECT 1 FROM research_material WHERE id = ? AND job_id = ? AND url = ?
+                    """, (item["evidence_id"], job_id, item["url"])).fetchone()):
+                return True
+        return False
+
+    def _recommend(self, job_id, report):
+        claims = report["claims"]
+        if any(claim["status"] == "contradicted" for claim in claims) or not any(
+            claim["status"] == "supported" and self._has_validated_support(job_id, claim) for claim in claims
+        ):
+            return
+        row = self.db.execute(f"""SELECT i.id,i.name,i.text,r.evaluation FROM investigation_jobs t
+            JOIN editorial_results r ON r.job_id=t.editorial_id JOIN editorial_jobs j ON j.id=r.job_id
+            JOIN editorial_inputs i ON i.id=j.input_id WHERE t.id=? AND {ELIGIBLE_INPUT}""", (job_id,)).fetchone()
+        if row and automatic_candidate(row["name"], row["text"], json.loads(row["evaluation"]), self.settings()):
+            Recommendations(self.db).enqueue(row["id"], job_id)
 
     def _finish(self, job: ResearchJob, duration_ms: int, error: str | None):
         return self.db.execute("""
@@ -439,7 +535,7 @@ class InvestigationStore:
         """, (duration_ms, error, job.attempt_id)).rowcount
 
     def fail(self, job: ResearchJob, provider: str, error: str, duration_ms: int, retry_at=None):
-        defer = error in ("budget", "limit")
+        defer = error in ("budget", "limit", "provider_deferred")
         retry = defer or (error in ("timeout", "network", "interrupted") and job.attempts < MAX_ATTEMPTS)
         with transaction(self.db):
             if not self._finish(job, duration_ms, error):
@@ -448,6 +544,9 @@ class InvestigationStore:
             ready = now + 20 * 2**(job.attempts - 1) if retry else now
             if error == "budget":
                 ready = self.utc_day() + 86_400
+            if error == "provider_deferred":
+                ready = now + 15
+                self.progress.pause(job.id, now)
             if error == "limit":
                 ready = max(now + 60, retry_at) if retry_at is not None else now + 3600
                 self.db.execute("""
@@ -480,6 +579,9 @@ class InvestigationStore:
 
     def retry(self, job_id: int) -> bool:
         with transaction(self.db):
+            if not self.db.execute("SELECT 1 FROM investigation_jobs WHERE id=? AND state='failed'", (job_id,)).fetchone():
+                return False
+            Operations(self.db).require_room("research")
             return bool(self.db.execute("""
                 UPDATE investigation_jobs SET state = 'queued', attempts = 0, ready_at = 0, error = NULL
                 WHERE id = ? AND state = 'failed' AND NOT EXISTS (
@@ -489,8 +591,9 @@ class InvestigationStore:
             """, (job_id,)).rowcount)
 
     def on_hold(self, provider: str) -> bool:
-        return self.db.execute("SELECT 1 FROM investigation_holds WHERE provider = ? AND until_at > ?",
-                               (provider, time.time())).fetchone() is not None
+        confirm = provider == CODEX_RESEARCH_HOLD and Operations(self.db).settings()["auto_recover"]
+        return self.db.execute("SELECT 1 FROM investigation_holds WHERE provider = ? AND (until_at > ? OR ?)",
+                               (provider, time.time(), confirm)).fetchone() is not None
 
     def hold(self, provider: str, retry_at=None):
         now = time.time()

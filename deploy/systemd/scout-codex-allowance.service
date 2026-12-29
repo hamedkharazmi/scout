@@ -1,0 +1,13 @@
+[Unit]
+Description=Check included Codex allowance for paused Scout queues
+ConditionPathExists=/etc/scout/allow-live-ai
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=SCOUT_CODEX_HOME=/var/lib/scout/codex SCOUT_CODEX_BIN=/opt/scout/codex/bin/codex
+ReadOnlyPaths=/var/lib/scout/codex
+InaccessiblePaths=-/var/lib/scout/telegram -/var/lib/scout/backups
+ExecStart=/opt/scout/venv/bin/scout ops recover-codex
+TimeoutStartSec=50s

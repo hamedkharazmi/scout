@@ -47,16 +47,21 @@ MEMORY_TASKS = {
                          "ساخت ویدیوی", "ویدیوهای هوش", "تولید ویدیو", "ویدیوی هوش", "ویدیوی AI"),
     "image_generation": ("image generation", "image editing", "visual workflow", "rendering", "ساخت تصویر", "ویرایش عکس", "ساخت عکس"),
     "model_chat": ("chat models", "model chat", "chat privately", "chat locally", "چت", "گفتگو با مدل"),
-    "model_access": ("model access", "model api", "inference api", "دسترسی مدل", "مدل‌های هوش"),
+    "model_access": ("model access", "model api", "inference api", "دسترسی مدل", "مدل‌های هوش", "توکن رایگان", "api رایگان"),
     "audio_cleanup": ("audio cleanup", "noise removal", "remove noise", "denoise audio", "حذف نویز", "حذف نویز صدا"),
     "document_ocr": ("ocr", "optical character recognition", "تبدیل تصویر به متن", "تشخیص متن"),
+    "uncensored_ai": ("uncensored", "no filter", "unfiltered", "بدون سانسور", "بدون فیلتر"),
+    "free_compute": ("free vps", "free gpu", "free server", "free hosting", "سرور رایگان", "vps رایگان", "هاستینگ رایگان"),
+    "free_offer": ("free trial", "free credits", "free pro", "free max", "اشتراک رایگان", "اعتبار رایگان", "آفر رایگان"),
+    "prompt_library": ("prompt library", "prompt collection", "مجموعه پرامپت", "کتابخونه پرامپت", "پرامپت آماده"),
     "tutorial": CATEGORY_TERMS["tutorial"],
 }
 MEMORY_DETAILS = {
     "reference_image": ("reference image", "reference frame", "تصویر مرجع", "عکس مرجع"),
     "character_identity": ("character continuity", "character consistency", "character identity", "recurring character", "حفظ کاراکتر", "حفظ کاراکترها", "ثبات شخصیت"),
     "local_execution": ("offline", "self hosted", "on your own computer", "personal computer", "لوکال", "آفلاین", "کامپیوتر خودت"),
-    "watermark": ("no watermark", "without a watermark", "بدون واترمارک"),
+    "watermark": ("no watermark", "without watermark", "without a watermark", "بدون واترمارک"),
+    "no_card": ("no credit card", "without credit card", "credit card", "بدون کارت بانکی", "بدون نیاز به کارت"),
     "recurring_quota": ("daily credits", "daily quota", "periodic credits", "رایگان روزانه", "سهمیه روزانه", "شارژ روزانه"),
 }
 NUMBER = re.compile(r"[1-9][0-9]{0,29}")

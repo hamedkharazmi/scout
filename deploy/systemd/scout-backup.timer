@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily private Scout SQLite snapshot
+
+[Timer]
+OnCalendar=*-*-* 04:30:00 UTC
+Persistent=yes
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

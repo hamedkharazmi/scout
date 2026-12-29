@@ -19,9 +19,29 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from .local import ScoutError
 
 DEFAULT_ALLOWED_HOSTS = frozenset({
-    "docs.github.com", "github.com", "api.github.com", "docs.python.org",
-    "www.python.org", "www.gnu.org", "opensource.org", "openai.com",
-    "developers.openai.com", "learn.chatgpt.com",
+    "docs.github.com", "github.com", "api.github.com", "raw.githubusercontent.com", "github.blog", "blog.github.com",
+    "docs.python.org", "www.python.org", "www.gnu.org", "opensource.org",
+    "openai.com", "developers.openai.com", "learn.chatgpt.com",
+    "huggingface.co", "anthropic.com", "www.anthropic.com", "docs.anthropic.com", "claude.ai",
+    "blog.google", "ai.google.dev", "deepmind.google", "ai.studio", "aistudio.google.com", "antigravity.google",
+    "deepseek.com", "www.deepseek.com", "api-docs.deepseek.com", "platform.deepseek.com",
+    "kimi.ai", "www.kimi.com", "platform.moonshot.ai",
+    "qwen.ai", "qwenlm.github.io", "modelscope.cn", "modelscope.ai",
+    "z.ai", "workbuddy.ai", "unsloth.ai", "platform.liquidinteractive.ai",
+    "mistral.ai", "docs.mistral.ai",
+    "x.ai", "docs.x.ai",
+    "groq.com", "console.groq.com", "openrouter.ai", "ollama.com", "lmstudio.ai",
+    "replicate.com", "together.ai", "fireworks.ai", "perplexity.ai", "docs.perplexity.ai",
+    "cognition.ai", "devin.ai", "cursor.com", "docs.cursor.com",
+    "aifree.dev", "arxiv.org", "simonwillison.net", "replit.com",
+    "cloudflare.com", "developers.cloudflare.com", "blog.cloudflare.com", "vercel.com", "supabase.com",
+    "comfy.org", "blog.comfy.org", "fal.ai", "blog.fal.ai", "runwayml.com", "klingai.com", "pika.art", "krea.ai", "requesty.ai",
+    "elevenlabs.io", "suno.com", "udio.com", "higgsfield.ai",
+    "venice.ai", "perchance.org", "notrack.ai",
+    "www.testingcatalog.com", "testingcatalog.com", "the-decoder.com", "techcrunch.com",
+    "openhands.dev", "www.openhands.dev", "aws.amazon.com", "research.nvidia.com",
+    "www.iplaysoft.com", "www.ahhhhfs.com",
+    "one.google.com", "chatgpt.com", "prompts.chat", "opencode.ai", "app.devin.ai", "koda.flova.ai",
 })
 MAX_URL_LENGTH = 4096
 
@@ -214,18 +234,25 @@ class PublicFetcher:
         except ValueError:
             return False
 
-    def _request(self, host: str, path: str) -> tuple[int, str, bytes, str | None]:
+    def _request(self, host: str, path: str, *, feed_headers=None):
         address = self._addresses(host)[0]
         conn = _PinnedHTTPSConnection(host, address, self.timeout, ssl.create_default_context())
         try:
-            conn.request("GET", path, headers={"User-Agent": "ScoutPublicResearch/1.0", "Accept": "text/html, text/plain, application/json", "Accept-Encoding": "identity", "Connection": "close"})
+            headers = {"User-Agent": "ScoutPublicResearch/1.0", "Accept": "text/html, text/plain, application/json",
+                       "Accept-Encoding": "identity", "Connection": "close"}
+            if feed_headers is not None:
+                headers.update(feed_headers)
+            conn.request("GET", path, headers=headers)
             response = conn.getresponse()
+            if feed_headers is not None and response.status == 304:
+                return {"unchanged": True}
             if response.status in {301, 302, 303, 307, 308}:
                 return response.status, response.getheader("Location") or "", b"", response.getheader("Content-Type")
             github_limit = response.status == 403 and host in {"github.com", "api.github.com"} and (
                 response.getheader("X-RateLimit-Remaining") == "0" or response.getheader("Retry-After")
             )
-            if response.status == 429 or github_limit:
+            feed_unavailable = feed_headers is not None and response.status == 503 and response.getheader("Retry-After")
+            if response.status == 429 or github_limit or feed_unavailable:
                 deadlines = []
                 retry = response.getheader("Retry-After") or ""
                 reset = response.getheader("X-RateLimit-Reset") or ""
@@ -246,6 +273,8 @@ class PublicFetcher:
             body = response.read(self.max_bytes + 1)
             if len(body) > self.max_bytes:
                 raise FetchError("too_large")
+            if feed_headers is not None:
+                return body, response.getheader("ETag"), response.getheader("Last-Modified"), response.getheader("Content-Type")
             return response.status, "", body, response.getheader("Content-Type")
         except FetchError:
             raise
@@ -253,6 +282,40 @@ class PublicFetcher:
             raise FetchError("fetch_failed") from None
         finally:
             conn.close()
+
+    def fetch_feed(self, value, *, max_items=None):
+        from dataclasses import asdict
+
+        from .feed_format import MAX_FEED_BYTES, MAX_FEED_ITEMS, parse_feed
+
+        url, etag, modified = value
+        host, path = self._validate_url(url)
+        headers = {"Accept": "application/atom+xml, application/rss+xml, application/xml, text/xml"}
+        for name, value in (("If-None-Match", etag), ("If-Modified-Since", modified)):
+            if value and re.fullmatch(r"[ -~]{1,512}", value):
+                headers[name] = value
+        result = self._request(host, path, feed_headers=headers)
+        if isinstance(result, dict):
+            return result
+        if type(result[0]) is int:
+            raise FetchError("redirect_limit")
+        body, etag, modified, content_type = result
+        media = (content_type or "").split(";", 1)[0].strip().lower()
+        if media not in {"application/atom+xml", "application/rss+xml", "application/xml", "text/xml", "application/rdf+xml"}:
+            raise FetchError("unsupported_content")
+        return {"entries": [asdict(entry) for entry in parse_feed(
+            body, url, max_bytes=max(MAX_FEED_BYTES, self.max_bytes),
+            max_items=MAX_FEED_ITEMS if max_items is None else max_items)], "etag": etag, "modified": modified}
+
+    def x_short_link(self, url):
+        """Read an X short link's destination header without requesting that destination."""
+        if not re.fullmatch(r"https://t\.co/[A-Za-z0-9]{1,32}", url):
+            raise FetchError("invalid_url")
+        host, path = self._validate_url(url)
+        status, location, _, _ = self._request(host, path)
+        if status not in {301, 302, 303, 307, 308} or not location or len(location) > MAX_URL_LENGTH:
+            raise FetchError("invalid_url")
+        return location
 
     async def fetch(self, url: str) -> Document:
         current = url

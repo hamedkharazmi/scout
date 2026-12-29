@@ -28,12 +28,33 @@ DEFAULT_RULES = Rules(
     "irrelevant advertisements, and unsupported claims.",
 )
 
+MISS_AI_PRIORITIES = (
+    "Stay focused on Miss AI's 4 core pillars for Persian X and Telegram: "
+    "(1) Genuinely FREE or generous free-tier AI tools — especially 1-click free web tools (video, image, voice, music, chat, "
+    "translation), free Pro/Max trials, student deals, quota resets, 2x limit boosts, and free API/VPS/GPU credits; "
+    "(2) Free uncensored and open-weight/local AI models & setups (Ollama, LM Studio, Unsloth, Hugging Face Spaces/weights, high-impact open-source GitHub AI apps); "
+    "(3) Fresh (last 4 days) user-impact breaking AI news ONLY — major flagship model launches (GPT, Claude, Gemini, DeepSeek, Qwen, "
+    "Kimi, GLM, Grok, Kling, FLUX), meaningful price drops, limit boosts, and capability unlocks; "
+    "(4) Actionable AI workflows, prompt stacks, and genuinely broadly useful (100+ star) open-source AI tools. "
+    "Paid-only tools should ONLY pass if they are an extraordinary flagship breakthrough or huge cost-saving advantage. "
+    "Judge concrete user outcome, whether it is FREE vs paid, exact specs/quotas, freshness, bookmark potential, and credibility."
+)
+
+MISS_AI_DEPRIORITIES = (
+    "Strictly DISCARD ordinary paid-only tools or SaaS plan upsells (unless truly flagship breakthrough), vendor advertisements, "
+    "paid-API hosting PR, vendor SEO/glossary explainers ('What is X?', 'The Ultimate Guide to X'), livestream recaps, "
+    "non-AI finance/stock/SEC data libraries (e.g. akshare, edgartools), niche developer-only utilities or RSS/feed aggregator clones, "
+    "niche enterprise/Unreal/security/WAF blogs, stale news older than 4 days, funding/valuation chatter, corporate drama, "
+    "weak low-traction GitHub repos, duplicate posts covering a launch already reviewed, and unverified hype."
+)
+
 
 @dataclass(frozen=True)
 class EvaluationInput:
     text: str
     rules: Rules
     memory: dict | None = None
+    documented_workflow: bool = False
 
 
 @dataclass(frozen=True)
@@ -79,6 +100,7 @@ class ProviderError(Exception):
         "authentication": "Codex requires ChatGPT sign-in.",
         "configuration": "The provider or its safety settings could not be initialized.",
         "limit": "The provider reported a usage or rate limit.",
+        "deferred": "Shared Codex controls deferred the request.",
         "timeout": "The provider exceeded the execution deadline.",
         "transient": "The provider is temporarily unavailable.",
         "invalid_output": "The provider returned an invalid editorial result.",

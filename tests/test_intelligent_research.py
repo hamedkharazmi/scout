@@ -1,15 +1,19 @@
 import asyncio
+import json
 import tempfile
 import time
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from scout.codex_provider import NativeSearchResult
+from scout.control import transaction
 from scout.intelligent_research import InvestigationRun
 from scout.investigation_worker import PublicResearchProvider, run_investigations
 from scout.local import ScoutError
-from scout.providers import ProviderError, Usage
+from scout.providers import Evaluation, ProviderError, ProviderResult, Usage
+from scout.recommendations import Recommendations
 from scout.research import Candidate, Claim, ResearchDocument, Source
 from scout.research_progress import ResearchLimits
 from scout.store import open_store
@@ -47,7 +51,12 @@ class Analyst:
 
 
 def find(claim_id, *citations):
-    return {"claim_id": claim_id, "reason": "Reviewed the provided sources.", "evidence_needed": "Locate current written terms.",
+    relations = {citation["relation"] for citation in citations}
+    assessment = {frozenset({"support"}): "supported", frozenset({"contradict"}): "contradicted"}.get(
+        frozenset(relations), "unverified"
+    )
+    return {"claim_id": claim_id, "assessment": assessment, "reason": "Reviewed the provided sources.",
+            "evidence_needed": "" if assessment != "unverified" else "Locate current written terms.",
             "citations": list(citations)}
 
 
@@ -77,6 +86,107 @@ class IntelligentResearchTests(unittest.IsolatedAsyncioTestCase):
         report = self.control.report(job)
         self.assertIsNotNone(report, self.control.job(job))
         return job, report
+
+    async def review_transcript_workflow(self, pages, response):
+        claim = Claim("Inkferret can insert selected transcript ranges as clips on the timeline.", "features")
+        candidate = fixture(claim, sources=(Source(OFFICIAL, "official"),))
+        editorial = self.db.editorial
+        editorial.set_enabled(True)
+        draft = editorial.stage_candidate(json.loads(json.dumps(asdict(candidate))))
+        editorial_id, _ = editorial.submit_candidate(draft, 123)
+        work = editorial.claim("mock")
+        editorial.complete(work, ProviderResult(Evaluation(
+            90, 90, 80, "workflow", "Transcript editing", ["Practical workflow"], [claim.text], "investigate"
+        )), 1)
+        notices = Recommendations(self.db.db)
+        notices.subscribe(123, True)
+        job, _ = self.control.request_editorial(editorial_id, None)
+        provider = FixturePublic({OFFICIAL: pages}, (candidate,))
+        analyst = Analyst(response)
+        await run_investigations(self.control, provider, once=True, analyst=analyst, limits=ResearchLimits())
+        self.assertEqual(len(analyst.calls), 1)
+        self.assertEqual(provider.lookups, [(OFFICIAL, False)])
+        return job, self.control.report(job), notices
+
+    async def test_unresolved_claim_with_support_tag_cannot_recommend(self):
+        context = "Inkferret can build timeline clips from a transcript."
+        direct = "Insert selection adds only the selected transcript ranges to the timeline as clips."
+        detail = "The cited passage does not establish insertion of selected transcript ranges."
+
+        def response(payload):
+            finding = find("C1", cite(payload["evidence"][0], context, "support"))
+            finding.update(reason=detail, evidence_needed="Find what happens when only a range is selected.")
+            return {"findings": [finding]}
+
+        job, report, notices = await self.review_transcript_workflow(f"{context}\n{direct}", response)
+        self.assertEqual(notices.counts(123), {})
+        self.assertEqual(report["claims"][0]["status"], "partially_supported")
+        self.assertEqual(report["claims"][0]["reason"], detail)
+        self.assertTrue(report["incomplete"])
+        self.assertEqual(self.db.db.execute(
+            "SELECT status FROM investigation_claims WHERE job_id=?", (job,)
+        ).fetchone()[0], "partially_supported")
+
+    async def test_late_direct_passage_preserves_support_and_recommends_once(self):
+        context = "Inkferret can build timeline clips from a transcript."
+        direct = "Insert selection adds only the selected transcript ranges to the timeline as clips."
+        pages = "\n".join([context] * 45 + [direct])
+
+        def response(payload):
+            packet = payload["evidence"][0]
+            evidence = cite(packet, direct, "support")
+            self.assertLessEqual(len(packet["passages"]), 40)
+            self.assertLessEqual(sum(len(passage["text"]) + 1 for passage in packet["passages"]), 4600)
+            return {"findings": [find("C1", evidence)]}
+
+        job, report, notices = await self.review_transcript_workflow(pages, response)
+        self.assertEqual(report["claims"][0]["status"], "supported")
+        self.assertFalse(report["incomplete"])
+        self.assertEqual(notices.counts(123), {"pending": 1})
+        with transaction(self.db.db):
+            self.control._recommend(job, report)
+        self.assertEqual(notices.counts(123), {"pending": 1})
+
+        other_job, _ = self.control.request_deeper(job)
+        work = self.control.take("public")
+        self.assertEqual(work.id, other_job)
+        self.control.complete(work, self.control.report(job), 1)
+        self.assertEqual(self.control.report(other_job)["claims"][0]["status"], "unverified")
+        self.assertEqual(self.control.report(job)["claims"][0]["status"], "supported")
+        self.assertEqual(notices.counts(123), {"pending": 1})
+
+    async def test_manual_toolbar_passage_survives_earlier_sections(self):
+        # Mirror the manual's long lead-in and the three commands on one extracted line.
+        direct = "Insert selection in timeline creates clips for each selected timecode-text starting at the playhead’s position."
+        lead_in = [
+            f"Speech Editor section {index}. Open the workspace. Configure the language. "
+            "Start automatic recognition. Review the transcript. Save the changes."
+            for index in range(1, 14)
+        ]
+        toolbar = ("Create new sequence makes a new sequence from the timecoded text. "
+                   f"{direct} Save the edited text to a playlist in the project bin.")
+        page = "\n\n".join([*lead_in, "Creating Clips using Speech Recognition", toolbar])
+        candidate = Candidate(
+            "Insert selected interview transcript ranges at the playhead in Kdenlive",
+            "Use the Speech Editor to make a transcript-based rough cut.",
+            (Claim("In Kdenlive's Speech Editor, Insert selection in timeline creates a separate clip for each "
+                   "selected transcript range starting at the playhead.", "features"),),
+            ("Kdenlive", "Speech Editor", "transcript editing"), (Source(OFFICIAL, "official"),),
+        )
+        provider = FixturePublic({OFFICIAL: page}, (candidate,))
+
+        def response(payload):
+            packet = payload["evidence"][0]
+            return {"findings": [find("C1", cite(packet, direct, "support"))]}
+
+        analyst = Analyst(response)
+        _, report = await self.execute(candidate, provider, analyst, pages=1, rounds=1, ai_calls=1)
+        self.assertEqual(len(analyst.calls), 1)
+        excerpts = analyst.calls[0]["evidence"][0]["passages"]
+        self.assertEqual(len(excerpts), 40)
+        self.assertLessEqual(sum(len(passage["text"]) + 1 for passage in excerpts), 4600)
+        self.assertTrue(any(passage["text"] == direct for passage in excerpts), "The toolbar instruction was dropped.")
+        self.assertEqual(report["claims"][0]["status"], "supported")
 
     async def test_unfamiliar_free_tier_contradiction_license_and_missing_evidence(self):
         free = "The local Inkferret editor can be used without payment."

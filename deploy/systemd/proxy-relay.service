@@ -1,0 +1,33 @@
+[Unit]
+Description=Telegram proxy and editorial post relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=proxy-relay
+Group=proxy-relay
+WorkingDirectory=/opt/scout-proxy-relay
+StateDirectory=proxy-relay
+StateDirectoryMode=0700
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+LoadCredential=telegram-api-id:/etc/proxy-relay/telegram-api-id
+LoadCredential=telegram-api-hash:/etc/proxy-relay/telegram-api-hash
+ExecStart=/opt/scout/venv/bin/python -m proxy_relay --state-dir /var/lib/proxy-relay monitor
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/var/lib/scout -/etc/scout
+LimitCORE=0
+Nice=5
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=multi-user.target

@@ -19,6 +19,55 @@ The live public [OAuth resource metadata](https://mcp.mcp-telegram.com/.well-kno
 
 - Telegram's API terms require an application API ID for clients, privacy safeguards, and user knowledge and consent for actions on the account. Its content licensing terms limit access to ordinary intended use and describe a constrained exception for data necessary to operate compliant third-party clients, bots, or Mini Apps. Account visibility alone does not establish permission to retain or reuse content, including public channel posts. Evaluate the intended sources, purpose, and retention before moving beyond the controlled test channel. [Telegram API terms](https://core.telegram.org/api/terms), [Telegram content licensing](https://telegram.org/tos/content-licensing)
 - The Telegram terms restrict use of Telegram-derived data for AI development and deployment alongside training and fine-tuning. The content terms describe possible exceptions with specific, informed, continuing consent from all relevant users. Keep collection and recovery tests limited to synthetic posts and leave Telegram-derived content out of AI processing until the proposed use has a documented basis under those terms. [Telegram API terms §1.5](https://core.telegram.org/api/terms), [Telegram content licensing](https://telegram.org/tos/content-licensing)
+
+## Opt-in Telegram editorial intake
+
+Collection, channel membership, and public visibility do not authorize downstream AI use. Before a live grant, record the terms-compliant basis for the exact channel and message window, the specific authors and content covered, the provider and intended editorial and verification purposes, and the authorized private reviewer. Where relying on Telegram's described exception, document explicit, informed, affirmative and continuing consent from each relevant user for that context and use. Also decide how long to retain collected text, copies in SQLite and backups, derived results and private messages, and how withdrawal and deletion will be handled, including provider retention. The collection-only tests and the #19 evidence retest establish no such Telegram-content decision. The CLI records a reference to that decision and an expiry. It cannot establish permission or delete retained data on revocation. [Telegram API terms §1.5](https://core.telegram.org/api/terms) · [Telegram content licensing](https://telegram.org/tos/content-licensing)
+
+The collector records eligibility alongside post identity and cursor progress. New live or reconciled posts must fall in the grant's message window and have a timestamp at or after the grant was recorded. An explicitly requested backfill can include older posts in the grant's window even when they already exist in the collection database, provided the fetched text still matches the saved text. A grant alone never retroactively scans collected posts. Forwarded messages and posts without usable text stay collection-only. Intake submits bounded text with links stripped from the editorial summary. The collected permalink remains local provenance and appears on the private report. Use separately reviewed public documents for claim evidence. The editorial worker retries unadmitted posts when there is queue capacity, and one channel/message pair has at most one editorial job even after a profile change. Replacing a grant, removing the channel, revoking or reaching the expiry blocks old grants from further processing and recommendation delivery. A new grant can cover an unadmitted post via a fresh explicit backfill. An already admitted post stays tied to its original grant.
+
+### Bounded one-source acceptance run
+
+Use an operator-controlled broadcast channel with synthetic text and a documented scope. Prepare one useful workflow post with an exact supporting passage in a reviewed public document, one weak or unresolved post, and one fresh post during the window to check live ingestion separately. Use a currently joined and configured channel, the numeric channel ID, and UTC timestamps. After a separately approved deployment of this intake code, record existing operational settings, rule version, queue depths, and active workers. Keep the review subscription off during the baseline. No feed, X, publishing or profile changes are needed.
+
+```bash
+scout telegram-ai authorize CHANNEL_ID --basis PERMISSION_RECORD_REF \
+  --since START_UTC --until END_UTC --expires EXPIRY_UTC --permitted
+scout telegram-ai list
+scout ops configure --editorial-queue 3 --research-queue 3 \
+  --admissions DAY_ADMISSION_CAP --codex-calls DAY_CODEX_CAP --stop-at STOP_UTC
+scout ai budget --calls DAY_EDITORIAL_CALL_CAP --tokens DAY_EDITORIAL_TOKEN_CAP
+scout research configure --auto on --call-budget DAY_INVESTIGATION_CAP --request-budget DAY_HTTP_CAP
+```
+
+Set each daily cap to a finite cumulative cap that accounts for already-used UTC-day capacity. For two backfilled posts and one live post, bound new admissions to three, and budget up to three editorial calls and three investigation attempts if running one candidate at a time. Confirm included provider allowance and operator approval before opening the existing live-AI service gate at `/etc/scout/allow-live-ai`. Request `/backfill CHANNEL_ID 2 START_UTC BACKFILL_END_UTC` from the private bot while the collector is running. Choose `BACKFILL_END_UTC` within the grant window and before the live test post. The standalone `scout backfill CHANNEL_ID --limit 2 --since START_UTC --until BACKFILL_END_UTC` requires exclusive collector access.
+
+Enable editorial and investigations only for the bounded run. Run the installed workers under the existing service isolation. Use one editorial item per call and an explicitly reviewed research catalog. The following are the worker arguments for a bounded pass with the catalog prepared in the format documented in [Investigation](investigation.md). Search stays off for this acceptance run.
+
+```bash
+scout ai enable
+scout ai worker --provider codex --concurrency 1 --batch-size 1 --once
+scout research enable
+scout research worker --analysis codex --search off --max-pages 1 \
+  --max-searches 0 --max-rounds 1 --max-ai-calls 1 --catalog REVIEWED_CATALOG --once
+```
+
+With review delivery off, use `scout telegram-ai list`, `scout ai results`, the private investigation report, and read-only SQLite counts. Join `telegram_ai_posts` to `editorial_jobs` by `input_id` and to `telegram_posts` by channel and message ID. Verify that the useful post reaches a supported claim with an attributed, directly supporting passage and an original Telegram permalink. The weak post must be discarded or fail the evidence gate. Request the same window again using a new backfill request, and rerun the workers. Counts should stay at one editorial job per admitted post, with no duplicate recommendation rows.
+
+For a separate approved delivery check, keep the grant active and opt in only the authorized reviewer before completing a fresh verification; enabling a subscription after completion does not resend old reports. Verify one private recommendation for the supported post, no recommendation for the weak post, and an unchanged outbox row and send timestamp on replay. Approval records review feedback. Publication remains manual. Revoke with `scout telegram-ai revoke CHANNEL_ID` at the end, verify that collection still works and downstream processing is blocked, then restore the prior worker, budget, auto-routing, and subscription settings. Follow the documented retention decision for any retained artifacts.
+
+## Phase 8 collection-only check
+
+**Sources → Telegram channels** in the private bot keeps the existing joined-channel picker, on/off and remove controls, and backfill. `/source_add telegram @CHANNEL` resolves a username only through the collector's joined-channel list. It displays the stable channel ID, number of stored posts and history checkpoint. The bot does not join channels on the operator's behalf. A fresh joined catalog and connected collector are required for a new source.
+
+The operator joined `@ai_pro_center` with the collector account and confirmed the collection-only test scope. Scout selected the channel from its fresh joined catalog and established a baseline. A 45-day bounded history job saved three posts. An independent replay of the same range kept the same three unique channel and message keys. To prove live delivery, verify a new row appears ahead of the reconciliation checkpoint. At the end of the temporary test, turn collection off for that source.
+
+The five-minute live observation window produced no post ahead of the history checkpoint. Source collection was disabled when the window ended. The historical validation rows remain in SQLite. The controlled channel's prior live and restart tests remain the evidence for the collector's existing live capability.
+
+A follow-up 24-hour collection-only window runs on EC2 from 2026-12-11 21:15 UTC through 2026-12-12 21:15 UTC. The existing collector serves the source with raw alerts disabled. A read-only observer logs counts of new posts and posts ahead of the history checkpoint in `/var/lib/scout/state/phase8-telegram-observer.log`, accessible only to Scout and root. This distinguishes observed live delivery from rows first seen after reconciliation. The persistent `scout-phase8-telegram-expiry.timer` disables only this source at the deadline, including after downtime. The cutoff action was verified against the disabled source before starting the test. Third-party AI processing remains disabled.
+
+By 07:07 UTC on December 12, the observer had seen three new posts arrive ahead of the history checkpoint. Reconciliation then caught up with all three stored posts.
+
 - Chatroost additionally permits lawful personal use, including reading or searching your own chats through a connected assistant. Its terms require compliance with Telegram's terms. Its public access model describes operation on request. Confirm that unattended scheduled polling is permitted before relying on it for the hosted option. [Chatroost terms](https://mcp-telegram.com/terms), [Chatroost access model](https://mcp-telegram.com/docs/access-model)
 
 ## Recommendation
@@ -52,3 +101,17 @@ The bot milestone was exercised against the existing test channel in an isolated
 Telegram accepted the bot's private menu reply and backfill acknowledgement for the allowlisted operator. The requested backfill stored two synthetic posts, and a new post published while the collector was running produced one metadata-only alert through the Bot API. Replaying that post created no additional row or delivery. The bot and collector shut down cleanly, and the test database was removed. Alerts and raw text were disabled by default in the test database.
 
 Successful results qualify the collection method for a broader pilot. Production retention, resource targets, the general job queue, and service supervision belong to the next milestone.
+
+## X collector boundary
+
+Scout runs individual X timelines in a separate worker, with separate credentials, storage, and retention. The private bot shares source controls and does not route X posts into Telegram collection or AI processing. [X collector decisions](x-collection.md#individual-timeline-collector)
+
+## Proxy channel relay
+
+The relay uses a separate Telethon user session, monitors new posts, and reconciles bounded recent history from explicitly approved joined broadcast channels. It checks source protections and destination posting rights before reading message bodies. It combines all distinct valid links in the proxy post with one approved Telegram share, strips source-channel references, and adds the destination's public handle. Authorized photos and regular videos can be reused through Telegram file references. Eligibility requires every attachment in a share or album to be enabled and supported. Local reaction scoring ranks shares, and footer and wording checks screen promotions across both source sets. A single VPS process holds the session. Raw messages and links stay in memory, with SQLite retaining delivery identity and flood waits across restarts. [Relay setup](proxy-relay.md)
+
+## December 17 collection-only roster activation
+
+The operator authorized four joins on the existing EC2 collector account for private collection. The collector joined @geekwo_deals, @GreenNeuralRobots, @strangedalle and @skillslib, refreshed its joined catalog, and enabled each source. Raw alerts and media downloads were outside this activation. Backfill jobs 11–14 each stored five posts from the same bounded 30-day window ending at 16:24:06 UTC. Replay jobs 15–18 completed with zero new post keys. All four sources remained enabled when checked. None had an active downstream AI grant, eligible AI posts, or editorial jobs. The shared Codex ledger remained at three calls for the UTC day.
+
+On December 17, 2026, the operator authorized joining @neurogen_news for private collection. The join used a separate existing login on the collector account. The running EC2 collector discovered the membership on its normal catalog refresh. Scout enabled channel 1576403059 and completed backfill job 19 with five stored posts. Notifications and downstream AI admission were off.

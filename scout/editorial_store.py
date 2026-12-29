@@ -1,4 +1,4 @@
-"""Persistent fixture-only intake, rules, attempts, and evaluation results."""
+"""Persistent editorial intake, rules, attempts, and evaluation results."""
 
 import hashlib
 import json
@@ -9,8 +9,11 @@ from .control import transaction
 from .editorial_memory import EditorialMemory
 from .editorial_profiles import EditorialProfiles
 from .local import ScoutError
+from .operations import Operations
 from .providers import DEFAULT_RULES, MAX_INPUT, MAX_RULE, EvaluationInput, ProviderError, ProviderResult, Rules, Usage
 from .research import read_candidate
+from .source_permissions import ELIGIBLE_INPUT
+from .x_intake import X_EDITORIAL_TEXT, X_EXPIRY
 
 MAX_ATTEMPTS = 3
 MAX_BATCH_BYTES = 48_000
@@ -36,7 +39,7 @@ CREATE TABLE IF NOT EXISTS editorial_inputs (
     digest TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     text TEXT NOT NULL,
-    provenance TEXT NOT NULL CHECK (provenance = 'independent_fixture')
+    provenance TEXT NOT NULL CHECK (provenance IN ('independent_fixture','authorized_feed','authorized_telegram','authorized_x'))
 );
 CREATE TABLE IF NOT EXISTS editorial_jobs (
     id INTEGER PRIMARY KEY,
@@ -182,17 +185,22 @@ class EditorialStore:
         with transaction(self.db):
             return self._admit_fixture(name, text, digest)
 
-    def _admit_fixture(self, name, text, digest):
+    def _admit_fixture(self, name, text, digest, provenance="independent_fixture"):
         self.db.execute("""
-                INSERT INTO editorial_inputs (digest, name, text, provenance) VALUES (?, ?, ?, 'independent_fixture')
+                INSERT INTO editorial_inputs (digest, name, text, provenance) VALUES (?, ?, ?, ?)
                 ON CONFLICT (digest) DO NOTHING
-            """, (digest, name[:120], text))
+            """, (digest, name[:120], text, provenance))
         input_id = self.db.execute("SELECT id FROM editorial_inputs WHERE digest = ?", (digest,)).fetchone()[0]
         version = self.rules().version
+        existing = self.db.execute("SELECT id FROM editorial_jobs WHERE input_id=? AND rule_version=?", (input_id, version)).fetchone()
+        if existing:
+            return existing[0], False
+        now = time.time()
+        Operations(self.db).require_admission(now)
         created = self.db.execute("""
                 INSERT INTO editorial_jobs (input_id, rule_version, enqueued_at) VALUES (?, ?, ?)
                 ON CONFLICT (input_id, rule_version) DO NOTHING
-            """, (input_id, version, time.time())).rowcount
+            """, (input_id, version, now)).rowcount
         job_id = self.db.execute("""
                 SELECT id FROM editorial_jobs WHERE input_id = ? AND rule_version = ?
             """, (input_id, version)).fetchone()[0]
@@ -280,7 +288,7 @@ class EditorialStore:
                 CAST(total(cached_input_tokens) AS INTEGER) AS cached_input_tokens,
                 CAST(total(duration_ms) AS INTEGER) AS duration_ms,
                 (SELECT count(*) FROM editorial_calls WHERE finished_at IS NULL) AS active_calls
-            FROM editorial_calls WHERE started_at >= ?
+            FROM editorial_calls WHERE started_at >= ? AND error IS NOT 'deferred'
         """, (midnight,)).fetchone())
         values.update(self.db.execute("""
             SELECT call_budget, token_budget,
@@ -337,7 +345,10 @@ class EditorialStore:
         """, (limit,))]
 
     def retry(self, job_id: int) -> bool:
-        with self.db:
+        with transaction(self.db):
+            if not self.db.execute("SELECT 1 FROM editorial_jobs WHERE id=? AND state='failed'", (job_id,)).fetchone():
+                return False
+            Operations(self.db).require_room("editorial")
             changed = self.db.execute("""
                 UPDATE editorial_jobs SET state = 'queued', attempts = 0, ready_at = 0, error = NULL
                 WHERE id = ? AND state = 'failed'
@@ -370,7 +381,7 @@ class EditorialStore:
     def claim_batch(self, provider: str, size: int, max_wait: float, *, flush=False) -> tuple[Work, ...]:
         with transaction(self.db):
             enabled = self.db.execute("SELECT enabled FROM editorial_settings WHERE id = 1").fetchone()[0]
-            if not enabled or self.provider_hold(provider) or self.budget_block():
+            if not enabled or Operations(self.db).expired() or self.provider_hold(provider) or self.budget_block():
                 return ()
             now = time.time()
             rows, full = self._eligible_batch(size, now)
@@ -395,24 +406,24 @@ class EditorialStore:
     def _eligible_batch(self, size: int, now: float):
         rules = self.exclusions()
         while True:
-            head = self.db.execute("""
+            head = self.db.execute(f"""
                 SELECT j.id, j.rule_version, j.error FROM editorial_jobs j
                 JOIN editorial_inputs i ON i.id = j.input_id
-                WHERE j.state = 'queued' AND j.ready_at <= ? AND i.provenance = 'independent_fixture'
-                ORDER BY max(j.enqueued_at, j.ready_at), j.id LIMIT 1
+                WHERE j.state = 'queued' AND j.ready_at <= ? AND {ELIGIBLE_INPUT}
+                ORDER BY {X_EXPIRY} IS NULL,{X_EXPIRY},max(j.enqueued_at, j.ready_at), j.id LIMIT 1
             """, (now,)).fetchone()
             if head is None:
                 return (), False
             # A previous timeout or malformed response gets a smaller, independent retry.
             isolated = head["error"] in ("invalid_output", "timeout")
-            rows = self.db.execute("""
-                SELECT j.id, j.attempts, j.error, i.text, r.version, r.priorities, r.depriorities,
+            rows = self.db.execute(f"""
+                SELECT j.id, j.attempts, j.error, {X_EDITORIAL_TEXT} AS text, r.version, r.priorities, r.depriorities,
                     max(j.enqueued_at, j.ready_at) AS eligible_since
                 FROM editorial_jobs j JOIN editorial_inputs i ON i.id = j.input_id
                 JOIN editorial_rules r ON r.version = j.rule_version
-                WHERE j.state = 'queued' AND j.ready_at <= ? AND i.provenance = 'independent_fixture'
+                WHERE j.state = 'queued' AND j.ready_at <= ? AND {ELIGIBLE_INPUT}
                 AND j.rule_version = ? AND (j.id = ? OR coalesce(j.error, '') NOT IN ('invalid_output', 'timeout'))
-                ORDER BY eligible_since, j.id LIMIT ?
+                ORDER BY {X_EXPIRY} IS NULL,{X_EXPIRY},eligible_since, j.id LIMIT ?
             """, (now, head["rule_version"], head["id"], 1 if isolated else size)).fetchall()
             excluded = [(row["id"],) for row in rows if not row["text"].strip()
                         or any(literal in row["text"].casefold() for literal in rules)]
@@ -426,6 +437,10 @@ class EditorialStore:
             self.db.executemany("""
                 UPDATE editorial_jobs SET state = 'filtered', error = 'preprocessing' WHERE id = ?
             """, excluded)
+
+    def authorized(self, work):
+        return all(self.db.execute(f"""SELECT 1 FROM editorial_jobs j JOIN editorial_inputs i ON i.id=j.input_id
+            WHERE j.id=? AND {ELIGIBLE_INPUT}""", (item.id,)).fetchone() for item in work)
 
     def batch_payloads(self, work):
         cfg = self.memory.settings()
@@ -478,13 +493,14 @@ class EditorialStore:
         retryable = error in ("transient", "timeout", "interrupted") or (
             error == "invalid_output" and (batch or work.prior_error == "invalid_output")
         )
-        retrying = error == "limit" or (retryable and work.attempt < MAX_ATTEMPTS)
-        delay = 15 * 2 ** (work.attempt - 1) if retrying and error != "limit" else 0
+        deferred = error in {"limit", "deferred"}
+        retrying = deferred or (retryable and work.attempt < MAX_ATTEMPTS)
+        delay = 15 if error == "deferred" else 15 * 2 ** (work.attempt - 1) if retrying and not deferred else 0
         self.db.execute("""
             UPDATE editorial_jobs SET state = ?, ready_at = ?, error = ?, attempts = ?
             WHERE id = ?
         """, ("queued" if retrying else "failed", time.time() + delay if retrying else 0,
-              error, work.attempt - int(error == "limit"), work.id))
+              error, work.attempt - int(deferred), work.id))
 
     def recover(self):
         """Recover a former worker's claims while holding its exclusive process lock."""

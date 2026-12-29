@@ -103,7 +103,9 @@ class InvestigationBotTests(unittest.TestCase):
 
 class InvestigationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
     async def test_add_url_checks_private_allowlist_and_uses_update_id(self):
-        dispatcher = make_dispatcher(Mock(), 1000, frozenset({123}))
+        control = Mock()
+        control.db.execute.return_value.fetchone.return_value = None
+        dispatcher = make_dispatcher(control, 1000, frozenset({123}))
         FakeInvestigationStore.calls.clear()
         transport = AsyncMock(return_value=True)
         command = "/investigation_url 7 official https://example.org/evidence"
@@ -118,6 +120,7 @@ class InvestigationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_investigate_commands_require_own_allowlisted_private_chat(self):
         control = Mock()
+        control.db.execute.return_value.fetchone.return_value = None
         dispatcher = make_dispatcher(control, 1000, frozenset({123}))
         FakeInvestigationStore.calls.clear()
         transport = AsyncMock(return_value=True)

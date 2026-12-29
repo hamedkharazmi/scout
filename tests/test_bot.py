@@ -1,6 +1,8 @@
 import os
+import tempfile
 import unittest
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -13,7 +15,12 @@ except ImportError:
     raise unittest.SkipTest("Install Scout's bot extra to test the Bot API.") from None
 
 from scout.bot import bot_config, callback_view, clean_text, deliver_notification, make_dispatcher, parse_backfill
+from scout.control import JoinedChannel
 from scout.local import ScoutError
+from scout.operations import Operations
+from scout.store import open_store
+from scout.x_quota import XQuota
+from scout.x_sources import XSources
 
 NOW = datetime(2026, 12, 11, tzinfo=UTC)
 BOT = User(id=1000, is_bot=True, first_name="Scout")
@@ -61,6 +68,7 @@ class BotIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.transport = AsyncMock(return_value=True)
         self.bot = Bot("1000:synthetic")
         self.control = Mock()
+        self.control.db.execute.return_value.fetchone.return_value = None
         self.control.settings.return_value = SimpleNamespace(paused=False, notifications=False, raw=False)
         self.control.queue_backfill.return_value = (42, True)
         self.dp = make_dispatcher(self.control, BOT.id, frozenset({123}))
@@ -114,6 +122,119 @@ class BotIntegrationTests(unittest.IsolatedAsyncioTestCase):
             [call.args for call in self.control.queue_backfill.call_args_list],
             [(321, 15, "2026-12-01T00:00:00+00:00", None, "1000:99")] * 2,
         )
+
+    async def test_x_publish_requires_current_bot_preview_and_returns_same_url_on_repeat(self):
+        with tempfile.TemporaryDirectory() as directory, open_store(Path(directory) / "scout.sqlite3") as store:
+            self.dp = make_dispatcher(store.control, BOT.id, frozenset({123}))
+            api = Mock()
+            api.identity.return_value = "70"
+            api.publish.return_value = "71"
+            with patch("scout.bot.x_connection", return_value=(api,"70")):
+                preview, = await self.process(Update(update_id=1, message=self.message(text="/x_draft Exact\ntext")))
+            button = preview.reply_markup.inline_keyboard[0][0]
+            self.assertEqual(button.text, "Approve and Publish")
+            api.publish.assert_not_called()
+            with patch("scout.x_publish.os.environ", {}):
+                denied = CallbackQuery(id="wrong", from_user=User(id=124, is_bot=False, first_name="Fixture"),
+                                       chat_instance="test", message=self.message(sender=BOT.id), data=button.callback_data)
+                await self.process(Update(update_id=2, callback_query=denied))
+            api.publish.assert_not_called()
+            from scout.x_publish import Drafts
+            original = Drafts.approve
+
+            async def approved(drafts, *args, **kwargs):
+                kwargs["connect"] = lambda _: (api, "70")
+                return await original(drafts, *args, **kwargs)
+
+            with patch.object(Drafts, "approve", approved):
+                for update_id in (3, 4):
+                    query = CallbackQuery(id=str(update_id), from_user=User(id=123, is_bot=False, first_name="Fixture"),
+                                          chat_instance="test", message=self.message(sender=BOT.id), data=button.callback_data)
+                    actions = await self.process(Update(update_id=update_id, callback_query=query))
+                    self.assertEqual(actions[-2].text, "https://x.com/The_MissAI/status/71")
+            api.publish.assert_called_once_with("Exact\ntext")
+            from scout import publication_history
+            receipt, = publication_history.entries(store.db,123)
+            self.assertEqual((receipt["text"],receipt["post_id"],receipt["state"]),
+                             ("Exact\ntext","71","published"))
+            self.assertIsNotNone(receipt["confirmed_at"])
+            self.assertEqual(publication_history.entries(store.db,124),[])
+
+    async def test_daily_limits_are_editable_only_in_allowlisted_private_chat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scout.sqlite3"
+            with open_store(path) as store:
+                self.dp = make_dispatcher(store.control, BOT.id, frozenset({123}))
+                body, _ = callback_view(store.control, "daily_limits")
+                self.assertIn("Candidate admissions · 200", body)
+                self.assertIn("Shared Codex calls · Off", body)
+                blocked = self.message(sender=124, chat_id=124, text="/limits codex 15")
+                group = self.message(chat_id=-5, chat_type="group", text="/limits codex 15")
+                for message in (blocked, group):
+                    self.assertEqual(await self.process(Update(update_id=1, message=message)), [])
+                self.assertEqual(Operations(store.db).settings()["codex_calls"], 0)
+                commands = ("/limits candidates 210", "/limits codex 7", "/limits investigations 5",
+                            "/limits codex 10001", "/limits investigations off")
+                for index, command in enumerate(commands, 2):
+                    await self.process(Update(update_id=index, message=self.message(text=command)))
+                    self.assertTrue(self.transport.await_args.args[0].protect_content)
+                self.assertIn("Choose a value", self.transport.await_args_list[3].args[0].text)
+                self.assertIn("Investigation attempts · Off", self.transport.await_args.args[0].text)
+                self.assertFalse(store.editorial.status()["enabled"])
+                self.assertFalse(store.investigation.settings()["enabled"])
+            with open_store(path) as store:
+                settings = Operations(store.db).settings()
+                self.assertEqual((settings["admissions"], settings["codex_calls"], settings["investigations"]),
+                                 (210, 7, 0))
+
+    async def test_private_source_commands_manage_telegram_and_offline_x_preferences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scout.sqlite3"
+            with open_store(path) as store:
+                store.control.set_state("connected")
+                store.control.record_catalog([JoinedChannel(321, "Synthetic channel", "fixture_one", 8)])
+                XQuota(store.db).configure("free", "synthetic-operator", "free", 20)
+                self.dp = make_dispatcher(store.control, BOT.id, frozenset({123}))
+                commands = (
+                    "/source_add telegram @FIXTURE_ONE",
+                    "/source_add x @Fixture_Test 3600",
+                    "/source_add x @fixture_test 7200",
+                    "/x_interval 1 14400",
+                )
+                bad = self.message(sender=124, chat_id=124, text=commands[1])
+                self.assertEqual(await self.process(Update(update_id=100, message=bad)), [])
+                for index, command in enumerate(commands, 101):
+                    await self.process(Update(update_id=index, message=self.message(text=command)))
+                self.assertTrue(store.control.can_collect(321))
+                self.assertIn("History checkpoint 8", self.transport.await_args_list[0].args[0].text)
+                self.assertIn("Provider approval pending", self.transport.await_args.args[0].text)
+                self.assertEqual(len(XSources(store.db).page(0, 10)), 1)
+                store.control.change_source(321, "disable")
+                body, _ = callback_view(store.control, "x_act:1:enable")
+                self.assertIn("Monitoring preference on", body)
+                self.assertIn("Collection unavailable", body)
+                self.assertIn("Full-text AI intake · No active grant", body)
+                denied = self.message(sender=124, chat_id=124, text="/x_allocate 1 free")
+                actions = len(self.transport.await_args_list)
+                await self.process(Update(update_id=110, message=denied))
+                self.assertEqual(len(self.transport.await_args_list), actions)
+                self.assertIsNone(XSources(store.db).inspect(1)["account"])
+                allowed = self.message(text="/x_allocate 1 free")
+                await self.process(Update(update_id=111, message=allowed))
+                self.assertIn("Credential allocation free", self.transport.await_args.args[0].text)
+                self.assertFalse(store.control.can_collect(321))
+                self.assertEqual(store.db.execute("SELECT count(*) FROM editorial_inputs").fetchone()[0], 0)
+            with open_store(path) as store:
+                sources = XSources(store.db)
+                self.assertEqual(sources.inspect(1)["interval_seconds"], 14400)
+                self.assertEqual(sources.inspect(1)["monitoring_requested"], 1)
+                self.assertEqual(sources.inspect(1)["account"], "free")
+                callback_view(store.control, "x_act:1:disable")
+                self.assertEqual(sources.inspect(1)["monitoring_requested"], 0)
+                callback_view(store.control, "x_act:1:remove")
+                self.assertEqual(sources.page(0, 10), [])
+                self.assertEqual(sources.add("@Fixture_Test"), 1)
+                self.assertEqual(sources.inspect(1)["monitoring_requested"], 0)
 
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
