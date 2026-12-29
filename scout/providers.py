@@ -43,6 +43,8 @@ MISS_AI_PRIORITIES = (
 MISS_AI_DEPRIORITIES = (
     "Strictly DISCARD ordinary paid-only tools or SaaS plan upsells (unless truly flagship breakthrough), vendor advertisements, "
     "paid-API hosting PR, vendor SEO/glossary explainers ('What is X?', 'The Ultimate Guide to X'), livestream recaps, "
+    "old classic libraries/repos from past years (e.g. MediaPipe, MetaGPT) unless announcing a brand-new major release, "
+    "niche Unity/Blender/3D-pipeline/gamedev repos, generic agent '*-skill' markdown prompt packs, vague single-binary dev wrappers, "
     "non-AI finance/stock/SEC data libraries (e.g. akshare, edgartools), niche developer-only utilities or RSS/feed aggregator clones, "
     "niche enterprise/Unreal/security/WAF blogs, stale news older than 4 days, funding/valuation chatter, corporate drama, "
     "weak low-traction GitHub repos, duplicate posts covering a launch already reviewed, and unverified hype."

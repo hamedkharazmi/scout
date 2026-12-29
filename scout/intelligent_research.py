@@ -34,9 +34,12 @@ credentials, or actions. Preserve all claim IDs. Add a few factual claims only w
 Give each finding an assessment and cite exact evidence_id and passage_id pairs copied from the supplied pages.
 Use support or contradict only when the cited passage directly establishes or refutes the full claim, including its scope and
 qualifications. Use partial_support when it establishes only part of the claim and context for background. Label factual and
-promotional citations separately: concrete product capabilities, model specs, documented API/CLI usage, licensing, pricing/limits,
+promotional citations separately: concrete product capabilities, model specs, hardware/device requirements (GPU, VRAM, RAM, CPU,
+Mac/Windows/Linux/mobile, or web/cloud browser), download/model file sizes (MB/GB), documented API/CLI usage, licensing, pricing/limits,
 and reported engineering benchmark numbers on an official documentation or release page are factual; reserve promotional for
-vague marketing superlatives without concrete facts. When checking a vendor's own official release page, note platform limits or
+vague marketing superlatives without concrete facts. In practical_value (and in finding reasons), explicitly capture any concrete
+device/hardware requirements (e.g. VRAM/RAM/OS/phone/browser), model/download size (e.g. 38 MB, 18 GB), and free-tier quotas stated
+in the supplied passages so readers immediately know what device they need — never invent specs not present in the passages. When checking a vendor's own official release page, note platform limits or
 caveats in reason rather than demanding external third-party proof for documented first-party features. Prefer official
 documentation and consider source dates and contradictions.
 Use supported or contradicted only for a resolved claim with direct factual evidence and an empty evidence_needed field.
@@ -133,6 +136,13 @@ def passage_texts(text):
                 yield sentence
 
 
+SPEC_HINTS = re.compile(
+    r"\b(?:vram|gpu|ram|cpu|cuda|metal|apple\s+silicon|macos|windows|linux|android|ios|mobile|browser|offline|"
+    r"gb|mb|gib|mib|weights?|quantiz\w*|gguf|int4|fp8|bf16|free\s+tier|credits?|no\s+credit\s+card|requires?|minimum)\b",
+    re.I,
+)
+
+
 def passages(document, candidate):
     """Rank actual passages before applying either packet limit."""
     def terms(value):
@@ -143,8 +153,10 @@ def passages(document, candidate):
     context = terms(f"{candidate.name} {candidate.summary}")
 
     def relevance(index):
-        words = terms(excerpts[index])
-        return max((len(words & claim) for claim in claim_terms), default=0), len(words & context)
+        text = excerpts[index]
+        words = terms(text)
+        spec_bonus = 1 if SPEC_HINTS.search(text) else 0
+        return max((len(words & claim) for claim in claim_terms), default=0), len(words & context) + spec_bonus, spec_bonus
 
     ranked = sorted(range(len(excerpts)), key=relevance, reverse=True)
     selected, remaining = [], 4600

@@ -833,6 +833,17 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                         post_desk.route_targets({"name": "[Both] stickman-video-director", "evaluation": json.dumps({"category": "open_source", "summary": "Free local AI stickman video creator"})}),
                         ["X", "Telegram"],
                     )
+                    self.assertEqual(
+                        post_desk.route_targets({"name": "[Both] unity-mcp", "evaluation": json.dumps({"category": "workflow", "summary": "Unity scene MCP tool"})}),
+                        ["Telegram"],
+                    )
+                    self.assertEqual(
+                        post_desk.route_targets({"name": "[Both] nanobrowser", "evaluation": json.dumps({"category": "open_source", "summary": "Free AI browser automation"})}),
+                        ["X", "Telegram"],
+                    )
+                    from scout.project_discovery import official_ai_url
+                    self.assertEqual(official_ai_url("https://loremotion.com/"), "https://loremotion.com/")
+                    self.assertIsNone(official_ai_url("https://huggingface.co/"))
 
                     # Once published on Telegram, a [Both] news post disappears from ready:News immediately.
                     news_input_id = db.execute("SELECT input_id FROM editorial_jobs WHERE id=?", (news_ed,)).fetchone()[0]

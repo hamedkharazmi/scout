@@ -29,6 +29,12 @@ _SHORT_LINK_SCHEMA = """CREATE TABLE IF NOT EXISTS x_short_link_cache (
     destination TEXT,
     resolved_at REAL NOT NULL
 )"""
+_HUB_HOSTS_REQUIRE_PATH = frozenset({
+    "huggingface.co", "ollama.com", "openai.com", "anthropic.com", "www.anthropic.com",
+    "blog.google", "deepmind.google", "ai.google.dev", "modelscope.cn", "modelscope.ai",
+    "blog.cloudflare.com", "developers.cloudflare.com", "cloudflare.com", "aws.amazon.com",
+    "research.nvidia.com", "www.iplaysoft.com", "www.ahhhhfs.com", "github.blog", "blog.github.com",
+})
 _SKIP_OFFICIAL_SEGMENTS = frozenset({
     "login", "signin", "signup", "register", "terms", "privacy", "about",
     "contact", "careers", "legal", "cookie", "cookies", "auth", "referral", "form",
@@ -268,11 +274,12 @@ def official_ai_url(value):
     if host not in DEFAULT_ALLOWED_HOSTS or host in _NON_TOOL_OFFICIAL_HOSTS:
         return None
     path = parts.path.rstrip("/")
-    if not path:
+    if not path and host in _HUB_HOSTS_REQUIRE_PATH:
         return None
-    first = path.lstrip("/").split("/", 1)[0].lower()
-    if first in _SKIP_OFFICIAL_SEGMENTS:
-        return None
+    if path:
+        first = path.lstrip("/").split("/", 1)[0].lower()
+        if first in _SKIP_OFFICIAL_SEGMENTS:
+            return None
     return clean
 
 
@@ -478,7 +485,7 @@ class ProjectDiscovery:
                     found.setdefault(url, "x")
         return [(platform, url) for url, platform in found.items()]
 
-    async def admit_official_links(self, editorial, reviewer_id=0, *, fetch=None, limit=5, now=None):
+    async def admit_official_links(self, editorial, reviewer_id=0, *, fetch=None, limit=10, now=None):
         """Fetch only the public official destination page and stage it for editorial review (no social text enters AI)."""
         now = time.time() if now is None else now
         self.db.execute("""CREATE TABLE IF NOT EXISTS social_official_leads (

@@ -133,15 +133,16 @@ X_VIRAL_TOOL = re.compile(
     r"\b(?:video|image|photo|music|song|audio|voice|tts|speech|dubbing|avatar|lipsync|"
     r"uncensored|offline\s+llm|local\s+llm|ollama|lm\s*studio|comfyui|flux|kling|veo|sora|"
     r"deepseek|qwen|kimi|glm|grok|gemini|claude|chatgpt|openrouter|free\s+api|watermark|"
-    r"background\s+remov|upscal|translat|subtitl|animation|stickman)\b|"
-    r"ویدیو|ویدئو|تصویر|عکس|موسیقی|آهنگ|صدا|گوینده|دوبله|بدون\s+سانسور|انیمیشن",
+    r"background\s+remov|upscal|translat|subtitl|animation|stickman|nanobrowser|browser-use|browser\s+automat)\b|"
+    r"ویدیو|ویدئو|تصویر|عکس|موسیقی|آهنگ|صدا|گوینده|دوبله|بدون\s+سانسور|انیمیشن|مرورگر",
     re.I,
 )
 DEV_ONLY_SIGNAL = re.compile(
     r"\b(?:router|sdk|linter|parser|scraper|crawler|crawl\s+web|rag|vector\s+db|database|"
-    r"memory\s+engine|mcp\s+server|cli\s+wrapper|github\s+action|ci/cd|self-host|trading|"
+    r"memory\s+engine|mcp\s+server|unity-mcp|unity\b|blender|cpp-3d|line-art|papercraft|"
+    r"gamedev|mediapipe|metagpt|cli\s+wrapper|github\s+action|ci/cd|self-host|trading|"
     r"stock|finance|skill\b|skills\b|runbook|boilerplate|framework|benchmark|"
-    r"speculative\s+decod|claude-code-|browser-use|stagehand|metagpt|nanobrowser|anatomy|memvid)\b",
+    r"speculative\s+decod|claude-code-|stagehand|anatomy|memvid)\b",
     re.I,
 )
 
@@ -332,7 +333,8 @@ For X (fa and en):
   in the opening hook. If it is paid, state "پولی" and the exact verified price. Never leave the reader
   guessing whether it is free or paid.
 - Follow with 2 to 4 short bullet lines starting with "• " highlighting concrete verified specs,
-  quotas, requirements, or practical outcomes.
+  quotas, device/hardware needs (browser/phone/RAM/VRAM/GPU/Mac/Windows) and download/model size
+  (MB/GB) whenever stated in the report, or practical outcomes.
 - Optionally end with a short, natural save CTA (e.g., "همین الان ذخیره‌اش کن 👀" in Persian).
 - Use ONLY supported claims from the same report. Never call a tool free, unlimited, or uncensored
   unless explicitly supported by the report. Never include URLs, domains, hashtags, handles, or
@@ -357,6 +359,11 @@ For Telegram (telegram_fa and telegram_en):
   guessing whether a tool is free or paid (and in Persian caveats, note if pricing is unconfirmed).
 - Use fluent, conversational Iranian Persian (never robotic or literal translation) with short
   paragraphs and 🔹 bullets for key specs, who benefits, and how to try it.
+- PRACTICAL REQUIREMENTS (IMPORTANT): Whenever the verified report mentions what device/hardware is
+  needed to run a model or tool (e.g., GPU/VRAM like `۲۴ گیگابایت VRAM`, RAM, CPU-only, Mac/Windows/Linux,
+  on-device/mobile, or web browser/cloud) OR the download/model file size (e.g., `۳۸ مگابایت`, `۱۸ گیگابایت`),
+  ALWAYS include those exact verified numbers clearly in a 🔹 bullet or > quote so readers immediately
+  know whether their device can run it. Never invent hardware or size numbers if the report does not state them.
 - Highlight key dates, quotas, limits, prices, reset times (converting exact UTC/PST times to
   Tehran time "به وقت ایران" in Persian), and literal commands with inline `code` pills.
 - Give numbered steps or fenced code blocks only when the evidence establishes them.

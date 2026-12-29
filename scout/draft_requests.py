@@ -28,7 +28,8 @@ Match Miss AI's flagship Telegram channel style (@TheMissAI).
   verified packet (highlight "رایگان" / "متن‌باز و رایگان" / "دموی رایگان" right in the headline for
   verified free/open-source/open-weight tools, or clearly state "پولی" + exact price for paid tools).
 - Body: fluent, friendly, natural Iranian Persian (never robotic) with short paragraphs and 🔹 bullets
-  for concrete specs/benefits or numbered steps for documented sequences.
+  for concrete specs/benefits, verified hardware/device needs (GPU/VRAM, RAM, Mac/Windows/mobile/browser)
+  and model/download file size (MB/GB) whenever present in the report, or numbered steps for documented sequences.
 - Native Telegram highlights: use **bold** for labels/key phrases, inline `code` pills for key dates,
   quotas, limits, prices, reset times, and exact commands (convert specific UTC/PST deadlines to
   Tehran time "به وقت ایران" in Persian when exact times are given), and _italic_ sparingly.

@@ -42,6 +42,12 @@ DEFAULT_ALLOWED_HOSTS = frozenset({
     "openhands.dev", "www.openhands.dev", "aws.amazon.com", "research.nvidia.com",
     "www.iplaysoft.com", "www.ahhhhfs.com",
     "one.google.com", "chatgpt.com", "prompts.chat", "opencode.ai", "app.devin.ai", "koda.flova.ai",
+    "loremotion.com", "www.loremotion.com", "hailuoai.video", "minimax.io", "www.minimax.io",
+    "hedra.com", "www.hedra.com", "ideogram.ai", "recraft.ai", "lumalabs.ai", "labs.google",
+    "notebooklm.google.com", "gemini.google.com", "lmarena.ai", "chat.z.ai", "chat.qwen.ai",
+    "chat.deepseek.com", "grok.com", "meta.ai", "lovable.dev", "bolt.new", "v0.dev", "windsurf.com",
+    "cerebras.ai", "sambanova.ai", "clipdrop.co", "gamma.app", "napkin.ai", "heygen.com", "www.heygen.com",
+    "synthesia.io", "captions.ai", "descript.com", "manus.im", "genspark.ai", "poe.com", "you.com", "phind.com",
 })
 MAX_URL_LENGTH = 4096
 

@@ -21,6 +21,11 @@ PERMISSIVE_SPDX = frozenset({
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unlicense", "0BSD", "CC0-1.0",
 })
 LIKELY_AI_REPO = re.compile(r"(?:^|[-_.])(?:ai|llm|ollama|whisper|diffusion|mcp|agent|rag)(?:$|[-_.])", re.I)
+NICHE_OR_LEGACY_REPO = re.compile(
+    r"(?:^|/)(?:unity-mcp|blender-[a-z0-9-]+|cpp-3d-[a-z0-9-]+|open-3d-skills|awesome-[a-z0-9-]+-skills|"
+    r"mediapipe|metagpt|motion-design-skill|papercraft)$",
+    re.I,
+)
 README_MIT = re.compile(
     r"\]\((?:\./)?LICENSE\)|SPDX-License-Identifier:\s*MIT\b|"
     r"licen[cs]ed under (?:the )?MIT licen[cs]e|(?:^|\n)\s*MIT licen[cs]e\s*(?:\n|$)", re.I
@@ -160,7 +165,8 @@ class ProjectDocuments:
                 is_fork = bool(result.get("fork"))
                 spdx = result.get("license")
                 if isinstance(revision, str) and REVISION.fullmatch(revision):
-                    if not explicit and (archived or is_fork or (isinstance(stars, int) and stars < MIN_STARS)):
+                    if not explicit and (archived or is_fork or NICHE_OR_LEGACY_REPO.search(repo)
+                                         or (isinstance(stars, int) and stars < MIN_STARS)):
                         status, retry = "low_traction", None
                     else:
                         license_url, readme = urls(repo, revision)

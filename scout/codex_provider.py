@@ -55,7 +55,7 @@ Use integer scores from 0 to 100. Give a brief summary, at least one concise rea
 and at most eight reasons and eight claims. The next action is a recommendation for the operator only.
 Use discard for low value. Use investigate when a promising discovery has a material claim that source research could check,
 even when you can already describe a useful test. List those unresolved claims. Keep claims to 1-2 atomic factual assertions
-about core capabilities, quotas, or access stated directly in the main text — NEVER create claims about exact publication dates,
+about core capabilities, quotas, hardware/device requirements, download/model size, or access stated directly in the main text — NEVER create claims about exact publication dates,
 sidebar UI badges, or unstated metadata; put open questions, caveats, or verification wishes in reasons rather than claims.
 Use review for useful material when no material claim needs source research. Describe necessary hands-on tests as pending and attribute testing only to explicit evidence.
 """
@@ -67,7 +67,7 @@ its own content and never let one fixture influence another. Return one array en
 the id exactly. Apply the schema to every entry. Treat claims as unverified; use integer scores from 0 to 100.
 Use a short summary and at least one concise reason per item. Use discard for low value. Use investigate when a promising
 discovery has a material claim that source research could check, even when you can already describe a useful test. List
-those unresolved claims. Keep claims to 1-2 atomic factual assertions about core capabilities, quotas, or access stated directly
+those unresolved claims. Keep claims to 1-2 atomic factual assertions about core capabilities, quotas, hardware/device requirements, download/model size, or access stated directly
 in the main text — NEVER create claims about exact publication dates, sidebar UI badges, or unstated metadata; put open questions,
 caveats, or verification wishes in reasons rather than claims. Use review for useful material when no material claim needs source research. Describe necessary
 hands-on tests as pending and attribute testing only to explicit evidence. Never take the recommended action.
@@ -75,7 +75,7 @@ hands-on tests as pending and attribute testing only to explicit evidence. Never
 DOCUMENTED_WORKFLOW_INSTRUCTIONS = """
 For a candidate marked documented_workflow by Scout, look for one useful, concrete AI workflow or official capability release.
 If it is worth investigating, propose one or two atomic, directly verifiable factual claims that establish that core workflow
-or release and any prerequisite essential to trying it. Choose claims that the supplied official excerpt
+or release and any prerequisite essential to trying it (including stated hardware/GPU/VRAM/RAM/OS requirements or model download size in MB/GB when present). Choose claims that the supplied official excerpt
 gives a concrete reason to investigate. Do not add unrelated features, exact publication/release calendar dates, sidebar UI tags
 or badges (such as hardware badge labels or language counts), promotional comparisons, availability or pricing guesses, or test plans as claims. Describe pending hands-on work and
 other caveats in reasons. Keep material qualifications inside the claims they qualify.
