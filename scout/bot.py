@@ -1636,7 +1636,7 @@ def post_action(control, user_id, data):
         eligible, _ = available_posts(control, user_id)
         for row, _ in eligible:
             if row["id"] == job:
-                targets = post_desk.targets(row["name"])
+                targets = post_desk.route_targets(row)
                 if len(targets) == 1:
                     return post_page(control, user_id, job, platform=targets[0])
                 name = idea_name(row["name"], 65)
@@ -1750,9 +1750,9 @@ def ready_page(control, owner, platform=None):
             return [(row, value) for row, value in cards if post_desk.is_news(row, value)
                     and row["input_id"] not in telegram_submitted
                     and row["id"] not in x_submitted
-                    and (("Telegram" in post_desk.targets(row["name"]) and value.get("telegram_" + locale))
-                         or "X" in post_desk.targets(row["name"]))]
-        return [(row, value) for row, value in cards if target in post_desk.targets(row["name"])
+                    and (("Telegram" in post_desk.route_targets(row, value) and value.get("telegram_" + locale))
+                         or "X" in post_desk.route_targets(row, value))]
+        return [(row, value) for row, value in cards if target in post_desk.route_targets(row, value)
                 and (target == "X" and row["id"] not in x_submitted or target == "Telegram"
                      and value.get("telegram_" + locale) and row["input_id"] not in telegram_submitted)]
 
@@ -1762,7 +1762,7 @@ def ready_page(control, owner, platform=None):
         lines.append(tr("Fast-tracked AI news ready to publish ASAP."))
         for row, value in for_platform("News"):
             name = value["title"] if locale == "fa" else idea_name(row["name"], 48)
-            targets_for_row = post_desk.targets(row["name"])
+            targets_for_row = post_desk.route_targets(row, value)
             open_target = (
                 "Telegram"
                 if "Telegram" in targets_for_row and value.get("telegram_" + locale) and row["input_id"] not in telegram_submitted
@@ -1870,11 +1870,11 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
     cards = [(row, url, value) for row, url, value in cards if value["fa"] and value["en"]]
     filters = []
     for target, label in (("X", "X"), ("Telegram", tr("Telegram"))):
-        count = sum(target in post_desk.targets(row["name"]) for row, _, value in cards)
+        count = sum(target in post_desk.route_targets(row, value) for row, _, value in cards)
         if target != platform and count:
             filters.append((f"{tr(label)} · {count}", f"ready:{target}"))
     if platform:
-        cards = [(r, u, v) for r, u, v in cards if platform in post_desk.targets(r["name"])]
+        cards = [(r, u, v) for r, u, v in cards if platform in post_desk.route_targets(r, v)]
         if operator():
             telegram_submitted,x_submitted = publication_history.submitted(control.db,user_id)
             cards = [(r,u,v) for r,u,v in cards if r["id"]==job or
@@ -1897,7 +1897,7 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
     locale = locale or language.get()
     report = json.loads(row["report"])
     title = value["title"] if locale == "fa" else re.sub(r"^\[(Both|X|Telegram)\]\s*", "", row["name"])
-    targets = post_desk.targets(row["name"])
+    targets = post_desk.route_targets(row, value)
     target = platform or targets[0]
     telegram_ready = target == "Telegram" and bool(value.get("telegram_" + locale))
     field = "telegram_" + locale if telegram_ready else locale
@@ -2057,7 +2057,7 @@ def shortlist_page(control, platform="all", page=0, user_id=None):
         team = Team(control.db)
         rows = [item for item in rows if team.eligible("candidate", item["id"])]
     if platform != "all":
-        rows = [item for item in rows if platform in post_desk.targets(item["name"])]
+        rows = [item for item in rows if platform in post_desk.route_targets(item)]
     drafts = {}
     if user_id:
         eligible, flags = available_posts(control, user_id)

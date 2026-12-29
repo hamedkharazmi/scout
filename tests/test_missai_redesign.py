@@ -810,6 +810,27 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(any(f":{jobs['news']}:" in cb for cb in news_cbs))
                     self.assertFalse(any(f":{jobs['tool']}:" in cb for cb in news_cbs))
 
+                    # News is routed to Telegram ONLY (never shown under ready:X), while viral free tools/offers go to Both.
+                    _, x_kb = callback_view(store.control, "ready:X", user_id=123)
+                    x_cbs = [b.callback_data for row in x_kb.inline_keyboard for b in row]
+                    self.assertFalse(any(f":{jobs['news']}:" in cb for cb in x_cbs))
+                    self.assertEqual(
+                        post_desk.route_targets({"name": "[Both] Two free months of Replit Pro", "evaluation": json.dumps({"category": "affordable_access", "summary": "Free 2 months Replit Pro"})}),
+                        ["X", "Telegram"],
+                    )
+                    self.assertEqual(
+                        post_desk.route_targets({"name": "[Both] claude-code-router", "evaluation": json.dumps({"category": "open_source", "summary": "Local proxy router for Claude Code"})}),
+                        ["Telegram"],
+                    )
+                    self.assertEqual(
+                        post_desk.route_targets({"name": "[Both] OpenAI launches GPT-5.4", "evaluation": json.dumps({"category": "news", "summary": "OpenAI announcement"})}),
+                        ["Telegram"],
+                    )
+                    self.assertEqual(
+                        post_desk.route_targets({"name": "[Both] stickman-video-director", "evaluation": json.dumps({"category": "open_source", "summary": "Free local AI stickman video creator"})}),
+                        ["X", "Telegram"],
+                    )
+
                     # Once published on Telegram, a [Both] news post disappears from ready:News immediately.
                     news_input_id = db.execute("SELECT input_id FROM editorial_jobs WHERE id=?", (news_ed,)).fetchone()[0]
                     with db:

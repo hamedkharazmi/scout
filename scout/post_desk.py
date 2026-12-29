@@ -34,10 +34,12 @@ REPORT = f"""
     SELECT j.id,j.name,j.editorial_id,r.report,i.id AS input_id,i.provenance,
            CASE WHEN i.provenance='authorized_feed' AND json_valid(i.text)
                 THEN json_extract(i.text,'$.attribution') END AS attribution,
+           er.evaluation,
            c.result,c.requested_at,c.attempted_at
     FROM investigation_jobs j JOIN investigation_reports r ON r.job_id=j.id
     JOIN editorial_jobs a ON a.id=j.editorial_id
     JOIN editorial_inputs i ON i.id=a.input_id
+    LEFT JOIN editorial_results er ON er.job_id=a.id
     LEFT JOIN bot_post_copies c ON c.job_id=j.id
     WHERE j.state='done' AND i.provenance IN ('independent_fixture','authorized_feed')
       AND j.provenance=i.provenance AND {ELIGIBLE_INPUT}
@@ -118,22 +120,56 @@ NEWS_HOSTS = frozenset({
     "the-decoder.com", "techcrunch.com", "blog.github.com", "github.blog",
 })
 NEWS_HEADLINE = re.compile(r"^\s*(?:📰|⚡️|⚡)\s*(?:خبر(?:\s+فوری)?|News|Breaking)\s*\|", re.I)
+OFFER_SIGNAL = re.compile(
+    r"\b(?:free\s+(?:month|months|pro|plus|max|tier|plan|credits?|trial|api|quota|access|offer|promo)|"
+    r"holiday\s+promo|no\s+credit\s+card|student\s+(?:offer|deal|pack)|100%\s+free)\b|"
+    r"آفر|اشتراک\s+رایگان|ماه\s+.{0,25}رایگان|بدون\s+کارت\s+(?:بانکی|اعتباری)",
+    re.I,
+)
+X_VIRAL_TOOL = re.compile(
+    r"\b(?:video|image|photo|music|song|audio|voice|tts|speech|dubbing|avatar|lipsync|"
+    r"uncensored|offline\s+llm|local\s+llm|ollama|lm\s*studio|comfyui|flux|kling|veo|sora|"
+    r"deepseek|qwen|kimi|glm|grok|gemini|claude|chatgpt|openrouter|free\s+api|watermark|"
+    r"background\s+remov|upscal|translat|subtitl|animation|stickman)\b|"
+    r"ویدیو|ویدئو|تصویر|عکس|موسیقی|آهنگ|صدا|گوینده|دوبله|بدون\s+سانسور|انیمیشن",
+    re.I,
+)
+DEV_ONLY_SIGNAL = re.compile(
+    r"\b(?:router|sdk|linter|parser|scraper|crawler|crawl\s+web|rag|vector\s+db|database|"
+    r"memory\s+engine|mcp\s+server|cli\s+wrapper|github\s+action|ci/cd|self-host|trading|"
+    r"stock|finance|skill\b|skills\b|runbook|boilerplate|framework|benchmark|"
+    r"speculative\s+decod|claude-code-|browser-use|stagehand|metagpt|nanobrowser|anatomy|memvid)\b",
+    re.I,
+)
+
+
+def _row_get(row, key, default=None):
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
 
 
 def is_news(row, copy=None):
     """Classify a verified report as time-sensitive AI News vs evergreen tools/guides."""
-    if copy is None and row["result"]:
+    if copy is None and _row_get(row, "result"):
         try:
             copy = json.loads(row["result"])
         except (TypeError, ValueError):
             copy = None
+    try:
+        ev = json.loads(_row_get(row, "evaluation") or "{}")
+    except (TypeError, ValueError):
+        ev = {}
+    if ev.get("category") == "news":
+        return True
     if isinstance(copy, dict):
         for field in ("telegram_fa", "telegram_en"):
             first = (copy.get(field) or "").strip().splitlines()[0] if (copy.get(field) or "").strip() else ""
             if first and NEWS_HEADLINE.match(first):
                 return True
     try:
-        attr = json.loads(row["attribution"]) if row["attribution"] else {}
+        attr = json.loads(_row_get(row, "attribution") or "{}")
     except (TypeError, ValueError, KeyError):
         attr = {}
     if (attr.get("author") or "").strip().lower() in NEWS_AUTHORS:
@@ -142,12 +178,12 @@ def is_news(row, copy=None):
     if any(f"://{host}/" in canonical or canonical.endswith(f"://{host}") for host in NEWS_HOSTS):
         return True
     try:
-        report = json.loads(row["report"]) if row["report"] else {}
+        report = json.loads(_row_get(row, "report") or "{}")
     except (TypeError, ValueError, KeyError):
         report = {}
     for claim in report.get("claims", ()):
-        for ev in claim.get("evidence", ()):
-            u = (ev.get("url") or "").lower()
+        for ev_item in claim.get("evidence", ()):
+            u = (ev_item.get("url") or "").lower()
             if any(f"://{host}/" in u for host in NEWS_HOSTS):
                 return True
     return False
@@ -156,6 +192,45 @@ def is_news(row, copy=None):
 def targets(name):
     label = re.match(r"^\[(X|Telegram)\]", name)
     return [label[1]] if label else ["X", "Telegram"]
+
+
+def route_targets(row, copy=None):
+    """Miss AI channel routing: News and dev/workflow guides stay Telegram-only; viral free tools & offers go to Both."""
+    name = _row_get(row, "name", "") or ""
+    explicit = re.match(r"^\[(X|Telegram)\]", name)
+    if explicit:
+        return [explicit[1]]
+    if copy is None and _row_get(row, "result"):
+        try:
+            copy = json.loads(row["result"])
+        except (TypeError, ValueError):
+            copy = None
+    try:
+        ev = json.loads(_row_get(row, "evaluation") or "{}")
+    except (TypeError, ValueError):
+        ev = {}
+    category = (ev.get("category") or "").strip().lower()
+    summary = ev.get("summary") or ""
+    copy_title = (copy.get("title") or "") if isinstance(copy, dict) else ""
+    copy_tg = (copy.get("telegram_fa") or "") if isinstance(copy, dict) else ""
+    blob = f"{name}\n{summary}\n{copy_title}\n{copy_tg}"
+
+    # 1. Free Pro promos, student offers, free API/credit deals -> Both (viral on X + full Telegram guide)
+    if category == "affordable_access" or OFFER_SIGNAL.search(blob):
+        return ["X", "Telegram"]
+    # 2. AI News -> Telegram ONLY (never shown under X)
+    if category == "news" or is_news(row, copy):
+        return ["Telegram"]
+    # 3. Developer-only / CLI / framework / skill repos -> Telegram ONLY
+    if DEV_ONLY_SIGNAL.search(blob):
+        return ["Telegram"]
+    # 4. Long-form tutorials -> Telegram ONLY unless consumer creative AI tool
+    if category == "tutorial" and not X_VIRAL_TOOL.search(blob):
+        return ["Telegram"]
+    # 5. Open-source repos -> Both only for consumer-viral creative/free AI tools, else Telegram ONLY
+    if category == "open_source" and not X_VIRAL_TOOL.search(blob):
+        return ["Telegram"]
+    return ["X", "Telegram"]
 
 
 def ready_reports(db, user_id):

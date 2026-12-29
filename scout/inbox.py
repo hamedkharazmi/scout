@@ -62,7 +62,7 @@ def entries(db, owner, section, *, ready=None):
             flag = flags.get(job, "active")
             value = json.loads(row["result"] or "{}")
             if section == "review":
-                targets = post_desk.targets(row["name"])
+                targets = post_desk.route_targets(row, value)
                 if flag == "archived" or all(
                     row["input_id"] in telegram_submitted if t=="Telegram" else job in x_submitted
                     for t in targets):
@@ -71,7 +71,7 @@ def entries(db, owner, section, *, ready=None):
                 continue
             title = value.get("title") if language.get() == "fa" else None
             action = f"backpost:{job}" if value.get("fa") else f"investigation:report:{job}"
-            targets = post_desk.targets(row["name"])
+            targets = post_desk.route_targets(row, value)
             if not value.get("fa") or (targets == ["Telegram"] and not value.get("telegram_fa")):
                 title = "⏳ " + (title or row["name"])
             rows.append((f"#{job} · {(title or row['name'])[:44]}", action))

@@ -90,10 +90,10 @@ def fingerprint(value, field):
 
 
 def context(db, owner, job, field, token):
-    from .post_desk import ready_reports, targets
+    from .post_desk import ready_reports, route_targets
     platform = "Telegram" if field.startswith("telegram_") else "X"
     for row, _ in ready_reports(db, owner):
-        if row["id"] == job and row["result"] and platform in targets(row["name"]):
+        if row["id"] == job and row["result"] and platform in route_targets(row):
             value = json.loads(row["result"])
             if value.get(field[-2:]) and (token is None or fingerprint(value, field) == token):
                 return row, value
