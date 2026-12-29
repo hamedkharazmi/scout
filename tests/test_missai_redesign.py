@@ -972,3 +972,19 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(replaced["media_file_id"])
                 self.assertEqual(replaced["media_bytes"], img_bytes)
                 self.assertEqual(replaced["media_ext"], "png")
+
+                # Verify instant Codex revision on a Ready post (draft_requests.run_now)
+                from scout import draft_requests
+                tool_copy = post_desk.get_copy(db, jobs["tool"])
+                fp = draft_requests.fingerprint(tool_copy, "telegram_fa")
+                req_id = draft_requests.submit(db, 123, f"edit:{jobs['tool']}:telegram_fa:{fp}", "حجم و نیاز سخت‌افزاریش رو اضافه کن")
+
+                class DummyInstantRevise:
+                    async def research(self, schema, instructions, payload):
+                        return {f"request_{req_id}": {"response": "🔥 ابزار رایگان محلی PDF\n\n🔹 حجم سبک و قابل اجرا روی لپ‌تاپ معمولی\n#ابزار_رایگان"}}, Usage()
+
+                ok = await draft_requests.run_now(db, 123, req_id, provider=DummyInstantRevise())
+                self.assertTrue(ok)
+                req_row = draft_requests.request_for(db, 123, req_id)
+                self.assertEqual(req_row["state"], "proposal")
+                self.assertIn("لپ‌تاپ معمولی", req_row["result"])

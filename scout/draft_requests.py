@@ -267,3 +267,36 @@ def finish(db, number, item, value):
     db.execute("UPDATE draft_requests SET state=?,result=? WHERE id=? AND state='pending'",
                (state if ok else "failed", answer.strip() if ok else None, number))
     return int(ok)
+
+
+async def run_now(db, owner, number, *, provider=None):
+    """Execute a pending Ready-post Codex edit/ask request immediately inside the bot."""
+    from . import post_desk, strategy, x_to_telegram
+    from .providers import ProviderError
+
+    item = request_for(db, owner, number)
+    if item["state"] != "pending":
+        return False
+    row, value = context(db, owner, item["job"], item["field"], item["fingerprint"])
+    field = item["field"]
+    key = f"request_{item['id']}"
+    source = dict(
+        post_desk.packet(row, True),
+        kind=item["kind"],
+        target=field,
+        draft=value.get(field) or value[field[-2:]],
+        request=item["prompt"],
+        conversation=conversation(db, item["id"]),
+    )
+    schema = post_desk.object_schema({key: CONTRACT})
+    instructions = INSTRUCTIONS + "\nStyle preferences " + json.dumps(strategy.styles(db), ensure_ascii=False)
+    try:
+        values, _ = await x_to_telegram._run_codex_with_retry(
+            db, lambda p: p.research(schema, instructions, {key: source}), provider=provider, timeout=75,
+        )
+    except (ProviderError, ScoutError, OSError):
+        return False
+    with transaction(db):
+        finish(db, item["id"], source, values.get(key) if isinstance(values, dict) else None)
+    return True
+    return int(ok)

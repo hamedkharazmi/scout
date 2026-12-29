@@ -1599,8 +1599,10 @@ def typography(body, buttons):
     if not buttons or not body or "\n" not in body:
         return {}
     actions = [b.callback_data or "" for row in buttons.inline_keyboard for b in row]
-    telegram_post = actions and actions[0] == "ready:Telegram" and any(
-        a.startswith("inspect:") and ":Telegram:" in a for a in actions)
+    telegram_post = isinstance(body, channel_posts.FormattedPost) or (
+        any(a.startswith("inspect:") and ":Telegram:" in a for a in actions)
+        and any(a.startswith(("previewtg:", "sendtg:", "publication:", "image_page:")) or a == "ready:Telegram" for a in actions)
+    )
     if telegram_post or any(action.startswith("sendtg:") for action in actions):
         return {"entities": channel_posts.formatting(body)}
     if any(action.startswith("x_publish:") for action in actions):
@@ -1912,19 +1914,9 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
         return f"posts:{platform}:{identifier}:{lang}" if platform else f"card:{identifier}:{lang}"
     alternate = ("English" if locale == "fa" else "فارسی", link(job, other))
     report_action = f"inspect:{job}:{target}:{locale}"
-    rows = [[("📚 Investigation", report_action), alternate]]
+    rows = []
     if target == "Telegram" and not telegram_ready:
         body[-1] += "\n" + tr("Short draft · Longer Telegram version queued")
-    if len(targets) == 2:
-        switch = "Telegram" if target == "X" else "X"
-        rows.append([(tr("View {0} version", tr(switch)), f"posts:{switch}:{job}:{locale}")])
-    if len(cards) > 1:
-        nav = []
-        if index:
-            nav.append(("‹ Previous", link(cards[index - 1][0]["id"], locale)))
-        if index + 1 < len(cards):
-            nav.append(("Next ›", link(cards[index + 1][0]["id"], locale)))
-        rows.append(nav)
     pending = control.db.execute("SELECT 1 FROM bot_rewrites WHERE job=?", (job,)).fetchone()
     if operator():
         destination_field = "telegram_" + locale if target == "Telegram" else locale
@@ -1934,20 +1926,39 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
         if item:
             labels = {"proposal": "Review revision", "answer": "Read answer",
                       "pending": "Codex request queued", "failed": "Request failed"}
-            rows.insert(0, [(labels[item["state"]], f"request:view:{item['id']}")])
+            rows.append([(labels[item["state"]], f"request:view:{item['id']}")])
         if not item or item["state"] in ("answer", "failed"):
-            rows.insert(0, [("🔥 Hookier", f"quick_edit:hookier:{suffix}"),
-                            ("✂️ Shorter", f"quick_edit:shorter:{suffix}"),
-                            ("✏️ Request changes", f"input:edit:{suffix}")])
-            rows.append([("💬 Ask Codex", f"input:ask:{suffix}"),
-                         ("Edit manually", f"input:manual:{suffix}")])
+            rows.append([("💬 Ask Codex to revise", f"input:edit:{suffix}")])
+            rows.append([("🔥 Hookier", f"quick_edit:hookier:{suffix}"),
+                         ("✂️ Shorter", f"quick_edit:shorter:{suffix}")])
+            rows.append([("Edit manually", f"input:manual:{suffix}"),
+                         ("❓ Ask", f"input:ask:{suffix}"),
+                         ("📚 Investigation", report_action)])
+        else:
+            rows.append([("📚 Investigation", report_action)])
         if pending:
             rows.append([("Revision pending.", f"revise:{job}:{field}")])
         version_field = "telegram_" + locale if target == "Telegram" else locale
         if control.db.execute("SELECT 1 FROM draft_versions WHERE job=? AND field=? LIMIT 1",
                               (job, version_field)).fetchone():
-            rows.append([("Draft history", f"versions:{job}:{version_field}"),
-                         ("Learn from edits", "strategy:edits")])
+            rows.append([("Draft history", f"versions:{job}:{version_field}")])
+    else:
+        rows.append([("📚 Investigation", report_action), alternate])
+    extra_row = []
+    if operator():
+        extra_row.append(alternate)
+    if len(targets) == 2:
+        switch = "Telegram" if target == "X" else "X"
+        extra_row.append((tr("View {0} version", tr(switch)), f"posts:{switch}:{job}:{locale}"))
+    if extra_row:
+        rows.append(extra_row)
+    if len(cards) > 1:
+        nav = []
+        if index:
+            nav.append(("‹ Previous", link(cards[index - 1][0]["id"], locale)))
+        if index + 1 < len(cards):
+            nav.append(("Next ›", link(cards[index + 1][0]["id"], locale)))
+        rows.append(nav)
     if role_context.get() in {"owner", "admin"}:
         flag = flags.get(job)
         if flag == "archived":
@@ -1956,12 +1967,8 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
             save = ("Unsave", "active") if flag == "saved" else ("Save for later", "saved")
             rows.append([(save[0], f"move:{save[1]}:{job}:{target}:{locale}"),
                          ("Archive", f"move:archived:{job}:{target}:{locale}")])
-    if platform:
-        filters = [(tr("{0} drafts", tr(platform)), f"ready:{platform}"),
-                   ("✍️ Ready posts", "desk")]
-    rows.extend([filters, [("Menu", "home")]])
+    rows.append([("✍️ Ready posts", "desk"), ("Menu", "home")])
     if telegram_ready:
-        rows.insert(0, [(f"{tr('Telegram')} · {index+1}/{len(cards)} · #{job}", "ready:Telegram")])
         sent = control.db.execute("SELECT channel,message FROM channel_posts WHERE input_id=?",
                                   (row["input_id"],)).fetchone()
         top_actions = []
@@ -1972,11 +1979,11 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
         if operator() and not sent and value.get("telegram_en") and value.get("telegram_fa"):
             top_actions.append(("🎨 Post image", f"image_page:{job}:{locale}"))
         if top_actions:
-            rows.insert(1, top_actions)
+            rows.insert(0, top_actions)
         tg_markup = keyboard(rows)
         copy_payload = draft if len(draft.encode("utf-16-le")) <= 512 else text if len(text.encode("utf-16-le")) <= 512 else None
         if copy_payload:
-            tg_markup.inline_keyboard.insert(1, [
+            tg_markup.inline_keyboard.insert(1 if top_actions else 0, [
                 InlineKeyboardButton(text=tr("📋 Copy Telegram"), copy_text={"text": copy_payload}),
                 InlineKeyboardButton(text=tr("↗ Source"), url=url),
             ])
@@ -3760,7 +3767,8 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                      and bot_strategy.reply_field(control.db, owner, parent.message_id))
         active_prompt = bot_strategy.active_field(control.db, owner)
         active_x2tg = (not reply_hit and active_prompt
-                       and (active_prompt == "x2tg" or active_prompt.startswith(("x2tg_revise:", "x2tg_edit:")))
+                       and (active_prompt == "x2tg"
+                            or active_prompt.startswith(("x2tg_revise:", "x2tg_edit:", "edit:", "ask:", "manual:", "follow:")))
                        and (message.text or "").strip().casefold() not in {"menu", "منو", "cancel", "انصراف"})
         field = reply_hit or (active_prompt if active_x2tg else None)
         if field and permitted(role_context.get(), "input:" + field):
@@ -3814,6 +3822,12 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     body,buttons = published_page(control,owner,0)
                 elif draft_requests.REQUEST.fullmatch(field) or draft_requests.FOLLOW_UP.fullmatch(field):
                     number = draft_requests.submit(control.db, owner, field, value)
+                    with control.db:
+                        control.db.execute("DELETE FROM strategy_replies WHERE owner=?", (owner,))
+                    if not field.startswith("manual:"):
+                        await message.answer(tr("⏳ Applying your changes with Codex..."),
+                                             link_preview_options=NO_PREVIEW, protect_content=True)
+                        await draft_requests.run_now(control.db, owner, number)
                     body, buttons = request_page(control, owner, number, "view")
                 elif field == "add_x":
                     sources = XSources(control.db)
@@ -3915,6 +3929,19 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 status, ready = await channel_posts.check_access(query.bot)
                 if not ready and data != "channel_check":
                     raise ScoutError(status)
+            if match := re.fullmatch(r"quick_edit:(hookier|shorter):(\d+):((?:telegram_)?(?:fa|en)):([a-f0-9]{16})", data):
+                if not operator():
+                    raise ValueError
+                preset, job_s, field_name, token_s = match.groups()
+                number = draft_requests.submit(control.db, query.from_user.id, f"edit:{job_s}:{field_name}:{token_s}", QUICK_REWRITES[preset])
+                await query.answer(tr("⏳ Applying your changes with Codex..."))
+                await message.answer(tr("⏳ Applying your changes with Codex..."),
+                                     link_preview_options=NO_PREVIEW, protect_content=True)
+                await draft_requests.run_now(control.db, query.from_user.id, number)
+                body, buttons = request_page(control, query.from_user.id, number, "view")
+                await message.answer(body, reply_markup=buttons, link_preview_options=NO_PREVIEW,
+                                     protect_content=True, **typography(body, buttons))
+                return
             if match := re.fullmatch(r"x2tg_view:(\d+)", data):
                 row = x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
                 await send_x2tg_preview(message, row)

@@ -1021,6 +1021,7 @@ PERSIAN.update({
     "🔁 Regenerate": "🔁 تولید دوباره",
     "✏️ Edit text": "✏️ ویرایش متن",
     "💬 Ask Codex to revise": "💬 درخواست تغییر از کدکس",
+    "❓ Ask": "❓ سؤال از کدکس",
     "What should change in this Telegram post? Reply with your instructions in Persian or English.": "چه تغییری در این پست تلگرام می‌خواهید؟ دستور خود را به فارسی یا انگلیسی بفرستید.",
     "⏳ Applying your changes with Codex...": "⏳ در حال اعمال تغییرات شما با کدکس...",
     "Reply with what you want Codex to change.": "بگویید کدکس چه تغییری در متن بدهد.",
