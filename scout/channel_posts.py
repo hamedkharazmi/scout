@@ -11,6 +11,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 from . import post_desk, post_images, publication_history
 from .bot_language import tr
 from .control import transaction
+from .editorial_memory import EditorialMemory
 from .local import ScoutError
 
 
@@ -266,6 +267,10 @@ async def publish(bot, db, owner, job, locale, token, shown, *, authorize=lambda
     with transaction(db):
         db.execute("UPDATE channel_posts SET message=? WHERE input_id=?", (result.message_id, key))
         publication_history.telegram_confirmed(db, key, owner, job, locale, outgoing)
+    try:
+        EditorialMemory(db).record_feedback("investigation", job, owner, "approve", "Published to Telegram channel")
+    except ScoutError:
+        pass
     return f"https://t.me/c/{str(channel)[4:]}/{result.message_id}"
 
 

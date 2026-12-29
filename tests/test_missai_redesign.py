@@ -521,6 +521,9 @@ class OfficialAnnouncementInvestigationTests(unittest.IsolatedAsyncioTestCase):
                 kwargs = bot.send_photo.await_args.kwargs
                 self.assertEqual(kwargs["caption"], text)
                 self.assertNotIn("reply_markup", kwargs)
+                # Publishing automatically records an approve decision in editorial memory.
+                fb = db.execute("SELECT action, feedback FROM memory_feedback ORDER BY id DESC LIMIT 1").fetchone()
+                self.assertEqual((fb["action"], fb["feedback"]), ("approve", "Published to Telegram channel"))
 
     def test_persian_rtl_line_validation(self):
         from scout import post_desk, strategy
@@ -839,6 +842,18 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                     _, news_after_kb = callback_view(store.control, "ready:News", user_id=123)
                     news_after_cbs = [b.callback_data for row in news_after_kb.inline_keyboard for b in row]
                     self.assertFalse(any(f":{jobs['news']}:" in cb for cb in news_after_cbs))
+
+                    # Archiving a Ready post automatically records not_interesting in memory_feedback;
+                    # Save for later stays neutral; Restoring clears the automatic archive signal.
+                    from scout import inbox
+                    tool_input_id = db.execute("SELECT input_id FROM editorial_jobs WHERE id=?", (tool_ed,)).fetchone()[0]
+                    inbox.move(db, 123, jobs["tool"], "saved")
+                    self.assertIsNone(db.execute("SELECT action FROM memory_feedback WHERE subject=?", (f"input:{tool_input_id}",)).fetchone())
+                    inbox.move(db, 123, jobs["tool"], "archived")
+                    fb = db.execute("SELECT action, feedback FROM memory_feedback WHERE subject=? ORDER BY id DESC LIMIT 1", (f"input:{tool_input_id}",)).fetchone()
+                    self.assertEqual((fb["action"], fb["feedback"]), ("not_interesting", inbox.ARCHIVE_FEEDBACK))
+                    inbox.move(db, 123, jobs["tool"], "active")
+                    self.assertIsNone(db.execute("SELECT action FROM memory_feedback WHERE subject=?", (f"input:{tool_input_id}",)).fetchone())
 
                 # X -> Telegram expansion + draft save + photo publish without reply_markup
                 class DummyCodex:

@@ -49,9 +49,12 @@ DELIVERED = """
                 AND o.input_id=i.id AND o.user_id=? AND o.status='sent')
     AND NOT EXISTS (SELECT 1 FROM investigation_jobs newer
                     WHERE newer.editorial_id=j.editorial_id AND newer.id>j.id)
-    AND coalesce((SELECT action FROM memory_feedback WHERE subject='input:'||i.id
+    AND (
+        coalesce((SELECT action FROM memory_feedback WHERE subject='input:'||i.id
                   ORDER BY id DESC LIMIT 1),'') NOT IN
-        ('reject','misleading','not_interesting','needs_research','already_known')
+            ('reject','misleading','not_interesting','needs_research','already_known')
+        OR EXISTS (SELECT 1 FROM desk_folders df WHERE df.job=j.id AND df.folder='archived')
+    )
 """
 
 
@@ -234,6 +237,9 @@ def route_targets(row, copy=None):
 
 
 def ready_reports(db, user_id):
+    db.execute("""CREATE TABLE IF NOT EXISTS desk_folders (
+        owner INTEGER, job INTEGER REFERENCES investigation_reports(job_id) ON DELETE CASCADE,
+        folder TEXT, PRIMARY KEY(owner,job))""")
     owners = owner_context.get()
     shared = bool(owners and user_id not in owners)
     team = Team(db)

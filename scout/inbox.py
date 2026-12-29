@@ -5,8 +5,11 @@ from types import SimpleNamespace
 from . import post_desk, publication_history
 from .bot_language import tr, language
 from .control import transaction
+from .editorial_memory import EditorialMemory
 from .local import ScoutError
 from .source_permissions import ELIGIBLE_INPUT
+
+ARCHIVE_FEEDBACK = "Archived from Ready posts"
 
 
 def initialize(db):
@@ -31,10 +34,25 @@ def move(db, owner, job, folder, *, ready=None):
             raise ScoutError("Open a fresh preview.")
         if folder == "active":
             db.execute("DELETE FROM desk_folders WHERE owner=? AND job=?", (owner, job))
+            # If the latest editorial feedback was our automatic archive signal, clear it on restore.
+            row = db.execute("""SELECT m.id, m.subject, m.action, m.feedback
+                FROM investigation_jobs j JOIN editorial_jobs e ON e.id=j.editorial_id
+                JOIN memory_feedback m ON m.subject='input:'||e.input_id
+                WHERE j.id=? ORDER BY m.id DESC LIMIT 1""", (job,)).fetchone()
+            if row and row["action"] == "not_interesting" and row["feedback"] == ARCHIVE_FEEDBACK:
+                db.execute("DELETE FROM memory_feedback WHERE id=?", (row["id"],))
+                if not db.execute("SELECT 1 FROM memory_feedback WHERE subject=?", (row["subject"],)).fetchone():
+                    db.execute("DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memory_examples WHERE origin='review' AND ref=?)", (row["subject"],))
+                    db.execute("DELETE FROM memory_examples WHERE origin='review' AND ref=?", (row["subject"],))
         elif folder in ("saved","archived"):
             db.execute("INSERT OR REPLACE INTO desk_folders VALUES (?,?,?)", (owner, job, folder))
         else:
             raise ValueError
+    if folder == "archived":
+        try:
+            EditorialMemory(db).record_feedback("investigation", job, owner, "not_interesting", ARCHIVE_FEEDBACK)
+        except ScoutError:
+            pass
 
 
 def entries(db, owner, section, *, ready=None):
