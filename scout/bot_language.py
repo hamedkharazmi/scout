@@ -1079,4 +1079,7 @@ PERSIAN.update({
     "💡 Your submitted idea was reviewed (not shortlisted)": "💡 بررسی ایدهٔ ارسالی شما تمام شد (تأیید خودکار نشد)",
     "💡 Your submitted idea needs source confirmation or quick drafting": "💡 ایدهٔ ارسالی شما بررسی شد (نیاز به تأیید منبع یا نگارش فوری)",
     "👁 View details": "👁 مشاهدهٔ جزئیات",
+    "All": "همه",
+    "Tomorrow": "فردا",
+    "Telegram collection": "تنظیمات جمع‌آوری تلگرام",
 })
