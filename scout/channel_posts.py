@@ -234,10 +234,11 @@ async def publish(bot, db, owner, job, locale, token, shown, *, authorize=lambda
         if not authorize():
             raise ScoutError(tr("This action requires owner or admin access."))
         key, channel, text, expected = preview(db, owner, job, locale)
-        if expected != token or text != shown:
-            raise ScoutError(tr("Open a fresh preview."))
         link = next((url for row, url in post_desk.ready_reports(db, owner) if row["id"] == job), None)
-        outgoing = with_source_link(text, link, locale) if include_source and link else text
+        with_link = with_source_link(text, link, locale) if link else text
+        if expected != token or shown not in (text, str(with_link)):
+            raise ScoutError(tr("Open a fresh preview."))
+        outgoing = with_link if include_source and link else text
         if with_image:
             photo = ready_image(db, owner, job)
             if not photo:

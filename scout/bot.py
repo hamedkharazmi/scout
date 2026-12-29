@@ -1836,8 +1836,8 @@ def x2tg_preview_keyboard(row):
         rows.append([("🚀 Publish to @TheMissAI", f"x2tg_pub:{draft_id}:nosrc")])
     rows.append([("💬 Ask Codex to revise", f"input:x2tg_revise:{draft_id}"), ("🎨 Generate image", f"x2tg_img:{draft_id}")])
     rows.append([("🔁 Regenerate", f"x2tg_regen:{draft_id}"), ("✏️ Edit text", f"input:x2tg_edit:{draft_id}")])
-    rows.append([("📎 Attach media", f"input:x2tg_media:{draft_id}"), ("🗑 Discard", f"x2tg_del:{draft_id}")])
-    rows.append([("Menu", "home")])
+    rows.append([("🔗 Set tool link", f"input:x2tg_link:{draft_id}"), ("📎 Attach media", f"input:x2tg_media:{draft_id}")])
+    rows.append([("🗑 Discard", f"x2tg_del:{draft_id}"), ("Menu", "home")])
     return keyboard(rows)
 
 
@@ -1981,12 +1981,21 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
         if top_actions:
             rows.insert(0, top_actions)
         tg_markup = keyboard(rows)
-        copy_payload = draft if len(draft.encode("utf-16-le")) <= 512 else text if len(text.encode("utf-16-le")) <= 512 else None
+        copy_with_link = f"{draft}\n\n🔗 {url}" if url else draft
+        copy_payload = (
+            copy_with_link if len(copy_with_link.encode("utf-16-le")) <= 512
+            else draft if len(draft.encode("utf-16-le")) <= 512
+            else text if len(text.encode("utf-16-le")) <= 512
+            else None
+        )
         if copy_payload:
-            tg_markup.inline_keyboard.insert(1 if top_actions else 0, [
+            copy_row = [
                 InlineKeyboardButton(text=tr("📋 Copy Telegram"), copy_text={"text": copy_payload}),
                 InlineKeyboardButton(text=tr("↗ Source"), url=url),
-            ])
+            ]
+            if url and url not in copy_payload and len(url.encode("utf-16-le")) <= 512:
+                copy_row.append(InlineKeyboardButton(text=tr("Copy link"), copy_text={"text": url}))
+            tg_markup.inline_keyboard.insert(1 if top_actions else 0, copy_row)
         return draft, tg_markup
     if target == "X" and operator():
         linked = None
@@ -3768,7 +3777,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
         active_prompt = bot_strategy.active_field(control.db, owner)
         active_x2tg = (not reply_hit and active_prompt
                        and (active_prompt == "x2tg"
-                            or active_prompt.startswith(("x2tg_revise:", "x2tg_edit:", "edit:", "ask:", "manual:", "follow:")))
+                            or active_prompt.startswith(("x2tg_revise:", "x2tg_edit:", "x2tg_link:", "edit:", "ask:", "manual:", "follow:")))
                        and (message.text or "").strip().casefold() not in {"menu", "منو", "cancel", "انصراف"})
         field = reply_hit or (active_prompt if active_x2tg else None)
         if field and permitted(role_context.get(), "input:" + field):
@@ -3793,6 +3802,18 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     body = translated_error(error) if isinstance(error, ScoutError) else tr("Check the value and reply again.")
                     await message.answer(body, reply_markup=keyboard([[("🔁 X → Telegram", "x2tg"), ("Menu", "home")]]),
                                          link_preview_options=NO_PREVIEW, protect_content=True)
+                return
+            if match := re.fullmatch(r"x2tg_link:(\d+)", field):
+                try:
+                    draft_id = positive(match[1])
+                    x_to_telegram.update_draft_source_url(control.db, owner, draft_id, message.text.strip())
+                    with control.db:
+                        control.db.execute("DELETE FROM strategy_replies WHERE owner=?", (owner,))
+                    updated = x_to_telegram.get_draft(control.db, owner, draft_id)
+                    await send_x2tg_preview(message, updated)
+                except (ScoutError, ValueError) as error:
+                    body = translated_error(error) if isinstance(error, ScoutError) else tr("Use a valid HTTPS website or GitHub repository URL.")
+                    await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
                 return
             if match := re.fullmatch(r"x2tg_edit:(\d+)", field):
                 try:
@@ -3905,6 +3926,9 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 elif match := re.fullmatch(r"x2tg_media:(\d+)", field):
                     x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
                     prompt = tr("Send the photo or video you want to attach to this Telegram post.")
+                elif match := re.fullmatch(r"x2tg_link:(\d+)", field):
+                    x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
+                    prompt = tr("Send the official tool or source HTTPS link to attach to this Telegram post.")
                 elif field == "published_link":
                     prompt = tr("Reply with a published post link from @TheMissAI on Telegram or @The_MissAI on X.")
                 elif match := draft_requests.FOLLOW_UP.fullmatch(field):
@@ -4020,8 +4044,10 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
             elif match := re.fullmatch(r"previewtg:(\d+):(en|fa)", data):
                 job_num, locale = positive(match[1]), match[2]
                 _, channel, text, token = channel_posts.preview(control.db, query.from_user.id, job_num, locale)
+                link = next((u for r, u in post_desk.ready_reports(control.db, query.from_user.id) if r["id"] == job_num), None)
+                shown_text = channel_posts.with_source_link(text, link, locale) if link else text
                 photo = channel_posts.ready_image(control.db, query.from_user.id, job_num)
-                if photo and channel_posts.units(text) <= channel_posts.CAPTION_LIMIT:
+                if photo and channel_posts.units(shown_text) <= channel_posts.CAPTION_LIMIT:
                     img_bytes, suffix = photo
                     preview_kb = keyboard([
                         [(tr("🖼 Publish with image + link"), f"sendtg:{job_num}:{locale}:{token}:img:src")],
@@ -4032,15 +4058,15 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     ])
                     await message.answer_photo(
                         BufferedInputFile(img_bytes, filename=f"miss-ai-{job_num}.{suffix}"),
-                        caption=text,
-                        caption_entities=channel_posts.formatting(text),
+                        caption=shown_text,
+                        caption_entities=channel_posts.formatting(shown_text),
                         reply_markup=preview_kb,
                         protect_content=True,
                     )
                     await query.answer()
                     return
                 body, buttons = callback_view(control, data, user_id=query.from_user.id, request_key=f"callback:{query.id}")
-                if photo and channel_posts.units(text) > channel_posts.CAPTION_LIMIT:
+                if photo and channel_posts.units(shown_text) > channel_posts.CAPTION_LIMIT:
                     await query.answer(tr("Text is over 1,024 chars for a photo caption. Tap Shorter or publish text only."), show_alert=True)
             elif data.startswith("sendtg:"):
                 parts = data.split(":")

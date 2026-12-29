@@ -426,6 +426,14 @@ def update_draft_media(db, owner, draft_id, *, media_kind, media_file_id=None, m
         )
 
 
+def update_draft_source_url(db, owner, draft_id, raw_url):
+    cleaned = reviewable_url((raw_url or "").strip())
+    with transaction(db):
+        get_draft(db, owner, draft_id)
+        db.execute("UPDATE x_to_telegram_drafts SET source_url=? WHERE id=? AND owner=?", (cleaned, draft_id, owner))
+    return cleaned
+
+
 def list_drafts(db, owner, limit=4):
     initialize(db)
     return db.execute(
