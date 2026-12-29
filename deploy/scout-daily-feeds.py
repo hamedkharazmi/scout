@@ -453,7 +453,8 @@ class ScopedEditorial(EditorialStore):
         while True:
             head = self.db.execute(f"""SELECT j.id,j.error,j.rule_version FROM editorial_jobs j
                 JOIN editorial_inputs i ON i.id=j.input_id WHERE {eligible}
-                ORDER BY {urgency} IS NULL,{urgency},max(j.enqueued_at,j.ready_at),j.id LIMIT 1""",
+                ORDER BY EXISTS (SELECT 1 FROM candidate_drafts cd WHERE cd.job_id=j.id) DESC,
+                {urgency} IS NULL,{urgency},max(j.enqueued_at,j.ready_at),j.id LIMIT 1""",
                 (now, *self.args)).fetchone()
             if not head:
                 return (), False
@@ -462,7 +463,8 @@ class ScopedEditorial(EditorialStore):
                 max(j.enqueued_at,j.ready_at) AS eligible_since FROM editorial_jobs j
                 JOIN editorial_inputs i ON i.id=j.input_id JOIN editorial_rules r ON r.version=j.rule_version
                 WHERE {eligible} AND j.rule_version=? AND (j.id=? OR coalesce(j.error,'') NOT IN ('invalid_output','timeout'))
-                ORDER BY {urgency} IS NULL,{urgency},eligible_since,j.id LIMIT ?""",
+                ORDER BY EXISTS (SELECT 1 FROM candidate_drafts cd WHERE cd.job_id=j.id) DESC,
+                {urgency} IS NULL,{urgency},eligible_since,j.id LIMIT ?""",
                 (now, *self.args, head["rule_version"], head["id"], 1 if isolated else size)).fetchall()
             excluded = [(row["id"],) for row in rows if not row["text"].strip()
                         or any(literal in row["text"].casefold() for literal in exclusions)]
@@ -792,7 +794,7 @@ class ScheduledReview:
             except (TypeError, ValueError):
                 return False
 
-        return sorted(rows, key=lambda row: (row["expires"] is None, row["expires"] or 0,
+        return sorted(rows, key=lambda row: (row["feed"] != "operator", row["expires"] is None, row["expires"] or 0,
                                               not _is_news_row(row), -(row["published"] or 0), -row["editorial_id"]))
 
     def evidence(self, row, job_id=None):
@@ -809,6 +811,15 @@ class ScheduledReview:
         )
         if row["feed"] in (AI_FREE, "telegram", "x", "operator") or row["feed"] in PUBLISHER_FEEDS:
             official = list(trusted_sources)
+            if row["feed"] == "operator":
+                for source in candidate.sources:
+                    try:
+                        clean = reviewable_url(source.url)
+                    except ScoutError:
+                        continue
+                    host = (urlsplit(clean).hostname or "").lower()
+                    if host and host not in AI_FREE_HOSTS and clean not in official:
+                        official.append(clean)
             if row["feed"] == "telegram":
                 raw_links = self.db.execute(
                     """SELECT tp.links_json FROM telegram_ai_posts tap

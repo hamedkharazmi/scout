@@ -133,7 +133,7 @@ def target(action):
                     'tgbody','previewtg','sendtg','previewx','publication','revise','versions','evidence_add',
                     'image_page','image_make','image_view','image_auto'} and len(parts)>1:
         return 'report', int(parts[1])
-    if parts[0] in {'candidate','check'} and len(parts)>1:
+    if parts[0] in {'candidate','check','quick_draft_tg'} and len(parts)>1:
         return 'candidate', int(parts[2] if parts[1]=='decision' else parts[1])
     if parts[0] in {'investigation','feedback','feedback_note'} and len(parts)>2 and parts[1] not in {'list','toggle'}:
         return ('candidate' if parts[1]=='candidate' else 'report'), int(parts[2])

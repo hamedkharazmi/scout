@@ -1070,4 +1070,13 @@ PERSIAN.update({
     "⚡ Time-limited AI offer draft ready": "⚡ آفر محدود هوش مصنوعی آمادهٔ انتشار شد",
     "👁 Open post": "👁 باز کردن پست",
     "🎨 Cover ready · Report #{0}": "🎨 تصویر کاور آماده شد · گزارش #{0}",
+    "⏳ Queued for automatic review": "⏳ در صف بررسی خودکار",
+    "Scout will notify you automatically when ready — or tap ⚡ Draft for Telegram now (~15s) to build a post immediately.": "به‌محض آماده شدن، ربات خودکار به شما خبر می‌دهد — یا اگر عجله دارید روی «⚡ ساخت فوری پست تلگرام» بزنید تا در ~۱۵ ثانیه آماده شود.",
+    "⚡ Draft for Telegram now (~15s)": "⚡ ساخت فوری پست تلگرام (~۱۵ ثانیه)",
+    "🔄 Refresh status": "🔄 بروزرسانی وضعیت",
+    "⏳ Drafting your Telegram post with Codex (~15s)...": "⏳ در حال نگارش فوری پست تلگرام با کدکس (~۱۵ ثانیه)...",
+    "✅ Your submitted idea is ready to publish": "✅ ایدهٔ ارسالی شما آمادهٔ انتشار شد",
+    "💡 Your submitted idea was reviewed (not shortlisted)": "💡 بررسی ایدهٔ ارسالی شما تمام شد (تأیید خودکار نشد)",
+    "💡 Your submitted idea needs source confirmation or quick drafting": "💡 ایدهٔ ارسالی شما بررسی شد (نیاز به تأیید منبع یا نگارش فوری)",
+    "👁 View details": "👁 مشاهدهٔ جزئیات",
 })

@@ -1373,6 +1373,11 @@ def candidate_page(control, job_id):
             lines.append(tr("Editorial triage · Pass on this candidate."))
     elif item["error"]:
         lines.append(clean_text(item["error"], 100))
+    if item["state"] in ("queued", "running"):
+        lines.append(tr("⏳ Queued for automatic review"))
+        lines.append(next_review_slot())
+        if operator():
+            lines.append(tr("Scout will notify you automatically when ready — or tap ⚡ Draft for Telegram now (~15s) to build a post immediately."))
     if item["decision"]:
         lines.append(tr("Latest decision · {0}", status_label(item['decision'])))
     investigation = research.editorial_job(job_id)
@@ -1380,6 +1385,8 @@ def candidate_page(control, job_id):
     if investigation:
         state = investigation["state"]
         lines.append(tr("Evidence review · {0}", tr(state)))
+        if state in ("queued", "running"):
+            lines.append(next_review_slot())
         view = "report" if state == "done" else "progress"
         buttons.append([("Investigation", f"investigation:{view}:{investigation['id']}")])
     elif evaluation and evaluation["next_action"] != "discard":
@@ -1412,6 +1419,11 @@ def candidate_page(control, job_id):
         destination = f"backpost:{report_id}" if card and card["fa"] else "desk"
         buttons.insert(0, [("🇮🇷 فارسی", f"translate:{report_id}"), ("✍️ Ready posts", destination)])
     if operator():
+        has_ready_copy = bool(investigation and investigation["state"] == "done" and post_desk.get_copy(control.db, investigation["id"]))
+        if not has_ready_copy:
+            buttons.insert(0, [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{job_id}")])
+        if item["state"] in ("queued", "running") or (investigation and investigation["state"] in ("queued", "running")):
+            buttons.insert(1 if not has_ready_copy else 0, [("🔄 Refresh status", f"candidate:{job_id}")])
         buttons.append([("👎 Skip & Hide", f"candidate:skip:{job_id}")])
     buttons.extend(feedback_buttons("candidate", job_id))
     markup = keyboard([*buttons, [("🔥 Picks", "shortlist"), ("Menu", "home")]])
@@ -2284,7 +2296,7 @@ def submit_quick_idea(control, owner, raw_text):
     elif not first_line and urls:
         first_line = urlsplit(urls[0]).netloc
     title = f"[Both] {clean_text(first_line or 'Quick idea', 100)}"
-    summary = clean_text(note, 1200) if note else f"Review the AI tool, model, or offer at {non_x[0] if non_x else urls[0]}."
+    summary = clean_text(raw, 1600) if note else f"Review the AI tool, model, or offer at {non_x[0] if non_x else urls[0]}."
     payload = {
         "name": title,
         "summary": summary,
@@ -3957,7 +3969,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                      and bot_strategy.reply_field(control.db, owner, parent.message_id))
         active_prompt = bot_strategy.active_field(control.db, owner)
         active_x2tg = (not reply_hit and active_prompt
-                       and (active_prompt == "x2tg"
+                       and (active_prompt in {"x2tg", "quick_idea"}
                             or active_prompt.startswith(("x2tg_revise:", "x2tg_edit:", "x2tg_link:", "edit:", "ask:", "manual:", "follow:")))
                        and (message.text or "").strip().casefold() not in {"menu", "منو", "cancel", "انصراف"})
         field = reply_hit or (active_prompt if active_x2tg else None)
@@ -4153,6 +4165,39 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 body, buttons = request_page(control, query.from_user.id, number, "view")
                 await message.answer(body, reply_markup=buttons, link_preview_options=NO_PREVIEW,
                                      protect_content=True, **typography(body, buttons))
+                return
+            if match := re.fullmatch(r"quick_draft_tg:(\d+)", data):
+                if not operator():
+                    raise ValueError
+                cand_id = positive(match[1])
+                item = EditorialStore(control.db).candidate_review(cand_id)
+                try:
+                    payload = json.loads(item["text"])
+                except (TypeError, ValueError):
+                    payload = {}
+                raw_summary = (payload.get("summary") or item["name"] or "").strip()
+                raw_urls = [
+                    s["url"] for s in (payload.get("sources") or [])
+                    if isinstance(s, dict) and isinstance(s.get("url"), str)
+                ]
+                if isinstance(payload.get("discovery_url"), str):
+                    raw_urls.insert(0, payload["discovery_url"])
+                source_url = x_to_telegram._extract_source_url(raw_summary, raw_urls)
+                await query.answer(tr("⏳ Drafting your Telegram post with Codex (~15s)..."))
+                await message.answer(tr("⏳ Drafting your Telegram post with Codex (~15s)..."),
+                                     link_preview_options=NO_PREVIEW, protect_content=True)
+                try:
+                    tg_fa = await x_to_telegram.expand_with_codex(control.db, raw_summary, source_url)
+                    draft_id = x_to_telegram.save_draft(
+                        control.db, query.from_user.id,
+                        x_text=raw_summary, telegram_fa=tg_fa, source_url=source_url,
+                    )
+                    draft_row = x_to_telegram.get_draft(control.db, query.from_user.id, draft_id)
+                    await send_x2tg_preview(message, draft_row)
+                except (ScoutError, ValueError) as error:
+                    body = translated_error(error) if isinstance(error, ScoutError) else tr("Check the value and reply again.")
+                    await message.answer(body, reply_markup=keyboard([[("🔥 Picks", "shortlist"), ("Menu", "home")]]),
+                                         link_preview_options=NO_PREVIEW, protect_content=True)
                 return
             if match := re.fullmatch(r"sched_now:(\d+)", data):
                 if not operator():
@@ -4447,6 +4492,37 @@ async def send_notifications(bot, control, allowed):
                                 pass
             except Exception as error:
                 logging.getLogger(__name__).warning("News alert tick error: %s", type(error).__name__)
+            try:
+                idea_alert = scheduled_posts.claim_operator_idea_alert(control.db, allowed)
+                if idea_alert:
+                    for uid in sorted(allowed):
+                        with language_context(control, uid):
+                            if idea_alert["stage"] == "ready" and idea_alert["inv_id"]:
+                                header = tr("✅ Your submitted idea is ready to publish")
+                                kb = keyboard([
+                                    [("👁 Open post", f"posts:Telegram:{idea_alert['inv_id']}:fa"), ("✍️ Ready posts", "desk")],
+                                ])
+                            elif idea_alert["stage"] == "discarded":
+                                header = tr("💡 Your submitted idea was reviewed (not shortlisted)")
+                                kb = keyboard([
+                                    [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{idea_alert['editorial_id']}")],
+                                    [("👁 View details", f"candidate:{idea_alert['editorial_id']}"), ("Menu", "home")],
+                                ])
+                            else:
+                                header = tr("💡 Your submitted idea needs source confirmation or quick drafting")
+                                kb = keyboard([
+                                    [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{idea_alert['editorial_id']}")],
+                                    [("👁 View details", f"candidate:{idea_alert['editorial_id']}"), ("Menu", "home")],
+                                ])
+                            body = f"{header}\n\n{clean_text(idea_alert['name'], 120)}"
+                            if idea_alert["summary"]:
+                                body += f"\n\n{clean_text(idea_alert['summary'], 220)}"
+                            try:
+                                await bot.send_message(uid, body, reply_markup=kb, link_preview_options=NO_PREVIEW, protect_content=True)
+                            except (TelegramAPIError, OSError, TimeoutError):
+                                pass
+            except Exception as error:
+                logging.getLogger(__name__).warning("Idea alert tick error: %s", type(error).__name__)
         notice = inbox.claim(control.db, allowed | team.admins())
         if notice:
             token = role_context.set(team.role(notice.user_id, allowed))

@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS bot_news_alerts (
     job_id INTEGER PRIMARY KEY,
     alerted_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bot_idea_alerts (
+    job_id INTEGER PRIMARY KEY,
+    stage TEXT NOT NULL,
+    alerted_at REAL NOT NULL
+);
 """
 
 
@@ -289,4 +294,80 @@ def claim_news_alert(db, owners, *, max_age: float = 6 * 3600, now: float | None
                 "preview": "\n".join((copy.get("telegram_fa") or "").splitlines()[:3])[:260],
                 "url": url,
             }
+    return None
+
+
+def claim_operator_idea_alert(db, owners, *, max_age: float = 24 * 3600, now: float | None = None):
+    """Notify operators when a manually submitted idea finishes review or becomes a Ready draft."""
+    initialize(db)
+    post_desk.initialize(db)
+    now = time.time() if now is None else now
+    if not owners:
+        return None
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='candidate_drafts'").fetchone():
+        return None
+    cutoff = now - max_age
+    rows = db.execute(
+        """SELECT cd.job_id AS editorial_id, cd.name, cd.created_at,
+                  ej.state AS ed_state, er.evaluation,
+                  ij.id AS inv_id, ij.state AS inv_state, ir.report,
+                  bc.result AS copy_result
+           FROM candidate_drafts cd
+           JOIN editorial_jobs ej ON ej.id=cd.job_id
+           LEFT JOIN editorial_results er ON er.job_id=ej.id
+           LEFT JOIN investigation_jobs ij ON ij.id=(
+               SELECT max(id) FROM investigation_jobs WHERE editorial_id=ej.id
+           )
+           LEFT JOIN investigation_reports ir ON ir.job_id=ij.id
+           LEFT JOIN bot_post_copies bc ON bc.job_id=ij.id
+           WHERE cd.job_id IS NOT NULL AND cd.created_at>=?
+           ORDER BY cd.id DESC LIMIT 15""",
+        (cutoff,),
+    ).fetchall()
+    for row in rows:
+        eid = row["editorial_id"]
+        prev = db.execute("SELECT stage FROM bot_idea_alerts WHERE job_id=?", (eid,)).fetchone()
+        prev_stage = prev[0] if prev else None
+        stage = None
+        summary = ""
+        inv_id = row["inv_id"]
+        if row["copy_result"]:
+            try:
+                copy = json.loads(row["copy_result"])
+            except (TypeError, ValueError):
+                copy = {}
+            if copy.get("telegram_fa") and prev_stage != "ready":
+                stage = "ready"
+                summary = copy.get("title") or row["name"]
+        elif row["ed_state"] == "done" and prev_stage is None:
+            try:
+                ev = json.loads(row["evaluation"] or "{}")
+            except (TypeError, ValueError):
+                ev = {}
+            if ev.get("next_action") == "discard":
+                stage = "discarded"
+                summary = (ev.get("summary") or "")[:220]
+            elif row["inv_state"] in ("done", "failed"):
+                try:
+                    rep = json.loads(row["report"] or "{}")
+                except (TypeError, ValueError):
+                    rep = {}
+                if row["inv_state"] == "failed" or rep.get("next_action") in ("seek_evidence", "discard", "reject"):
+                    stage = "needs_action"
+                    summary = (rep.get("summary") or ev.get("summary") or "")[:220]
+        if not stage:
+            continue
+        with transaction(db):
+            db.execute(
+                """INSERT INTO bot_idea_alerts(job_id, stage, alerted_at) VALUES (?,?,?)
+                   ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage, alerted_at=excluded.alerted_at""",
+                (eid, stage, now),
+            )
+        return {
+            "editorial_id": eid,
+            "inv_id": inv_id,
+            "stage": stage,
+            "name": row["name"],
+            "summary": summary,
+        }
     return None

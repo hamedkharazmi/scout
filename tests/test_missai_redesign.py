@@ -1161,5 +1161,26 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                     after_x2tg = db.execute("SELECT state, media_bytes FROM x_to_telegram_drafts WHERE id=?", (did,)).fetchone()
                     self.assertEqual(after_x2tg["state"], "published")
                     self.assertIsNone(after_x2tg["media_bytes"])
+
+                    # 7. Quick-submitted operator idea shows Tehran ETA + Refresh + instant Telegram draft button,
+                    #    and fires an automatic operator idea alert once reviewed.
+                    from scout.bot import submit_quick_idea
+                    q_body, q_kb = submit_quick_idea(
+                        store.control, 456, "🤯 تست سرویس رایگان https://sub.omniai.cc/",
+                    )
+                    q_cbs = [b.callback_data for row in q_kb.inline_keyboard for b in row if b.callback_data]
+                    self.assertIn("Queued for automatic review", q_body)
+                    self.assertIn("Tehran", q_body)
+                    self.assertTrue(any(cb.startswith("quick_draft_tg:") for cb in q_cbs))
+                    self.assertTrue(any(cb.startswith("candidate:") for cb in q_cbs))
+                    # Finish editorial triage as discard -> operator gets notified with quick_draft_tg fallback
+                    pending = store.editorial.claim_batch("mock", 5, 0, flush=True)
+                    self.assertTrue(pending)
+                    disc_ev = Evaluation(40, 40, 40, "other", "Needs verification.", ["Unverified"], [], "discard")
+                    store.editorial.finish_batch(pending, {w.id: disc_ev for w in pending}, {}, Usage(), 10)
+                    idea_alert = scheduled_posts.claim_operator_idea_alert(db, frozenset({123, 456}))
+                    self.assertIsNotNone(idea_alert)
+                    self.assertEqual(idea_alert["stage"], "discarded")
+                    self.assertIsNone(scheduled_posts.claim_operator_idea_alert(db, frozenset({123, 456})))
                 finally:
                     owner_context.reset(tok)
