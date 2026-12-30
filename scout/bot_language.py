@@ -1082,4 +1082,6 @@ PERSIAN.update({
     "All": "همه",
     "Tomorrow": "فردا",
     "Telegram collection": "تنظیمات جمع‌آوری تلگرام",
+    "🔕 Mute breaking news alerts": "🔕 خاموش کردن اعلان خبر فوری",
+    "🔔 Enable breaking news alerts": "🔔 روشن کردن اعلان خبر فوری",
 })

@@ -30,18 +30,55 @@ CREATE TABLE IF NOT EXISTS scheduled_channel_posts (
 );
 CREATE TABLE IF NOT EXISTS bot_news_alerts (
     job_id INTEGER PRIMARY KEY,
-    alerted_at REAL NOT NULL
+    alerted_at REAL NOT NULL,
+    title TEXT
 );
 CREATE TABLE IF NOT EXISTS bot_idea_alerts (
     job_id INTEGER PRIMARY KEY,
     stage TEXT NOT NULL,
     alerted_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS operator_submitted_ideas (
+    editorial_id INTEGER PRIMARY KEY,
+    owner INTEGER NOT NULL,
+    created_at REAL NOT NULL,
+    alerted_stage TEXT
+);
+CREATE TABLE IF NOT EXISTS bot_alert_prefs (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    news_alerts INTEGER NOT NULL DEFAULT 1 CHECK(news_alerts IN (0, 1))
+);
+INSERT OR IGNORE INTO bot_alert_prefs(id, news_alerts) VALUES (1, 1);
 """
 
 
 def initialize(db):
     db.executescript(SCHEMA)
+    cols = {row[1] for row in db.execute("PRAGMA table_info(bot_news_alerts)")}
+    if "title" not in cols:
+        db.execute("ALTER TABLE bot_news_alerts ADD COLUMN title TEXT")
+
+
+def news_alerts_enabled(db) -> bool:
+    initialize(db)
+    row = db.execute("SELECT news_alerts FROM bot_alert_prefs WHERE id=1").fetchone()
+    return bool(row[0]) if row else True
+
+
+def set_news_alerts(db, enabled: bool):
+    initialize(db)
+    with transaction(db):
+        db.execute("INSERT OR REPLACE INTO bot_alert_prefs(id, news_alerts) VALUES (1, ?)", (int(bool(enabled)),))
+
+
+def track_operator_idea(db, editorial_id: int, owner: int):
+    """Record a manually submitted user idea so ONLY user-submitted ideas trigger completion alerts."""
+    initialize(db)
+    with transaction(db):
+        db.execute(
+            "INSERT OR IGNORE INTO operator_submitted_ideas(editorial_id, owner, created_at, alerted_stage) VALUES (?,?,?,NULL)",
+            (editorial_id, owner, time.time()),
+        )
 
 
 def recover(db):
@@ -246,8 +283,10 @@ async def publish_one(bot, db, owners, *, force_id: int | None = None, now: floa
 
 
 def claim_news_alert(db, owners, *, max_age: float = 6 * 3600, now: float | None = None):
-    """Return the next freshly-written breaking news or time-limited offer draft not yet alerted."""
+    """Return the next freshly-written genuine breaking AI news draft not yet alerted (topic-deduplicated)."""
     initialize(db)
+    if not news_alerts_enabled(db):
+        return None
     post_desk.initialize(db)
     now = time.time() if now is None else now
     cutoff = now - max_age
@@ -262,9 +301,19 @@ def claim_news_alert(db, owners, *, max_age: float = 6 * 3600, now: float | None
         row[0] for row in db.execute("SELECT job FROM desk_folders WHERE folder='archived'")
     } if db.execute("SELECT 1 FROM sqlite_schema WHERE name='desk_folders'").fetchone() else set()
     alerted = {row[0] for row in db.execute("SELECT job_id FROM bot_news_alerts")}
+    recent_titles = [
+        row[0] for row in db.execute(
+            "SELECT title FROM bot_news_alerts WHERE alerted_at>=? AND title IS NOT NULL",
+            (now - 24 * 3600,),
+        )
+    ]
+    recent_tokens = [post_desk._topic_tokens(t) for t in recent_titles if t]
+    op_ed_ids = {row[0] for row in db.execute("SELECT editorial_id FROM operator_submitted_ideas")}
     for row, url in eligible:
         job_id = row["id"]
         if job_id in alerted or job_id in archived or row["input_id"] in tg_submitted:
+            continue
+        if row["editorial_id"] in op_ed_ids:
             continue
         if not row["result"]:
             continue
@@ -277,19 +326,29 @@ def claim_news_alert(db, owners, *, max_age: float = 6 * 3600, now: float | None
             continue
         if not copy.get("telegram_fa"):
             continue
-        news = post_desk.is_news(row, copy)
-        offer = bool(post_desk.OFFER_SIGNAL.search(f"{row['name']}\n{copy.get('title', '')}\n{copy.get('telegram_fa', '')}"))
-        if not (news or offer):
+        # Strictly breaking AI news ONLY (never general open-source/free tools).
+        if not post_desk.is_news(row, copy):
+            continue
+        toks = post_desk._topic_tokens(row["name"])
+        if len(toks) >= 2 and any(
+            len(toks & other) >= 2 and len(toks & other) / min(len(toks), len(other)) >= 0.65
+            for other in recent_tokens if len(other) >= 2
+        ):
+            with transaction(db):
+                db.execute(
+                    "INSERT OR IGNORE INTO bot_news_alerts(job_id, alerted_at, title) VALUES (?,?,?)",
+                    (job_id, now, row["name"]),
+                )
             continue
         with transaction(db):
             inserted = db.execute(
-                "INSERT OR IGNORE INTO bot_news_alerts(job_id, alerted_at) VALUES (?,?)",
-                (job_id, now),
+                "INSERT OR IGNORE INTO bot_news_alerts(job_id, alerted_at, title) VALUES (?,?,?)",
+                (job_id, now, row["name"]),
             ).rowcount
         if inserted:
             return {
                 "job_id": job_id,
-                "kind": "news" if news else "offer",
+                "kind": "news",
                 "title": copy.get("title") or row["name"],
                 "preview": "\n".join((copy.get("telegram_fa") or "").splitlines()[:3])[:260],
                 "url": url,
@@ -298,36 +357,32 @@ def claim_news_alert(db, owners, *, max_age: float = 6 * 3600, now: float | None
 
 
 def claim_operator_idea_alert(db, owners, *, max_age: float = 24 * 3600, now: float | None = None):
-    """Notify operators when a manually submitted idea finishes review or becomes a Ready draft."""
+    """Notify ONLY the user who manually submitted an idea via Quick Idea, at most ONCE."""
     initialize(db)
     post_desk.initialize(db)
     now = time.time() if now is None else now
     if not owners:
         return None
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='candidate_drafts'").fetchone():
-        return None
     cutoff = now - max_age
     rows = db.execute(
-        """SELECT cd.job_id AS editorial_id, cd.name, cd.created_at,
-                  ej.state AS ed_state, er.evaluation,
+        """SELECT os.editorial_id, os.owner, ej.state AS ed_state, i.name, er.evaluation,
                   ij.id AS inv_id, ij.state AS inv_state, ir.report,
                   bc.result AS copy_result
-           FROM candidate_drafts cd
-           JOIN editorial_jobs ej ON ej.id=cd.job_id
+           FROM operator_submitted_ideas os
+           JOIN editorial_jobs ej ON ej.id=os.editorial_id
+           JOIN editorial_inputs i ON i.id=ej.input_id
            LEFT JOIN editorial_results er ON er.job_id=ej.id
            LEFT JOIN investigation_jobs ij ON ij.id=(
                SELECT max(id) FROM investigation_jobs WHERE editorial_id=ej.id
            )
            LEFT JOIN investigation_reports ir ON ir.job_id=ij.id
            LEFT JOIN bot_post_copies bc ON bc.job_id=ij.id
-           WHERE cd.job_id IS NOT NULL AND cd.created_at>=?
-           ORDER BY cd.id DESC LIMIT 15""",
+           WHERE os.alerted_stage IS NULL AND os.created_at>=?
+           ORDER BY os.editorial_id DESC LIMIT 10""",
         (cutoff,),
     ).fetchall()
     for row in rows:
         eid = row["editorial_id"]
-        prev = db.execute("SELECT stage FROM bot_idea_alerts WHERE job_id=?", (eid,)).fetchone()
-        prev_stage = prev[0] if prev else None
         stage = None
         summary = ""
         inv_id = row["inv_id"]
@@ -336,10 +391,10 @@ def claim_operator_idea_alert(db, owners, *, max_age: float = 24 * 3600, now: fl
                 copy = json.loads(row["copy_result"])
             except (TypeError, ValueError):
                 copy = {}
-            if copy.get("telegram_fa") and prev_stage != "ready":
+            if copy.get("telegram_fa"):
                 stage = "ready"
                 summary = copy.get("title") or row["name"]
-        elif row["ed_state"] == "done" and prev_stage is None:
+        elif row["ed_state"] == "done":
             try:
                 ev = json.loads(row["evaluation"] or "{}")
             except (TypeError, ValueError):
@@ -358,16 +413,22 @@ def claim_operator_idea_alert(db, owners, *, max_age: float = 24 * 3600, now: fl
         if not stage:
             continue
         with transaction(db):
-            db.execute(
-                """INSERT INTO bot_idea_alerts(job_id, stage, alerted_at) VALUES (?,?,?)
-                   ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage, alerted_at=excluded.alerted_at""",
-                (eid, stage, now),
-            )
-        return {
-            "editorial_id": eid,
-            "inv_id": inv_id,
-            "stage": stage,
-            "name": row["name"],
-            "summary": summary,
-        }
+            updated = db.execute(
+                "UPDATE operator_submitted_ideas SET alerted_stage=? WHERE editorial_id=? AND alerted_stage IS NULL",
+                (stage, eid),
+            ).rowcount
+            if updated and inv_id:
+                db.execute(
+                    "INSERT OR IGNORE INTO bot_news_alerts(job_id, alerted_at, title) VALUES (?,?,?)",
+                    (inv_id, now, row["name"]),
+                )
+        if updated:
+            return {
+                "editorial_id": eid,
+                "owner": row["owner"],
+                "inv_id": inv_id,
+                "stage": stage,
+                "name": row["name"],
+                "summary": summary,
+            }
     return None

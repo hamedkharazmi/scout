@@ -1181,6 +1181,17 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                     idea_alert = scheduled_posts.claim_operator_idea_alert(db, frozenset({123, 456}))
                     self.assertIsNotNone(idea_alert)
                     self.assertEqual(idea_alert["stage"], "discarded")
+                    self.assertEqual(idea_alert["owner"], 456)
                     self.assertIsNone(scheduled_posts.claim_operator_idea_alert(db, frozenset({123, 456})))
+                    # Auto-discovered candidate_drafts (NOT submitted via submit_quick_idea) NEVER alert!
+                    auto_did = store.editorial.stage_candidate({"name": "[Both] Auto Link", "summary": "Auto discovered", "sources": []})
+                    auto_eid, _ = store.editorial.submit_candidate(auto_did, 123)
+                    auto_work = store.editorial.claim_batch("mock", 5, 0, flush=True)
+                    store.editorial.finish_batch(auto_work, {w.id: disc_ev for w in auto_work}, {}, Usage(), 10)
+                    self.assertIsNone(scheduled_posts.claim_operator_idea_alert(db, frozenset({123, 456})))
+                    # News alerts mute toggle works cleanly
+                    scheduled_posts.set_news_alerts(db, False)
+                    self.assertFalse(scheduled_posts.news_alerts_enabled(db))
+                    self.assertIsNone(scheduled_posts.claim_news_alert(db, frozenset({123, 456})))
                 finally:
                     owner_context.reset(tok)

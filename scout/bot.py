@@ -225,7 +225,9 @@ def navigation(control, action):
         ])
     state = control.settings()
     if action == "alerts":
+        news_on = scheduled_posts.news_alerts_enabled(control.db)
         return tr("Alerts\n\nRecommendation alerts are personal. Telegram post alerts and text previews apply to all subscribed reviewers."), keyboard([
+            [("🔕 Mute breaking news alerts", "news_alerts:0") if news_on else ("🔔 Enable breaking news alerts", "news_alerts:1")],
             [("Recommendation alerts", "recommendations")],
             [("Disable notifications", "setting:notify_off") if state.notifications else ("Enable notifications", "setting:notify_on")],
             [("Hide text in alerts", "setting:raw_off") if state.raw else ("Include text in alerts", "setting:raw_on")],
@@ -2307,6 +2309,7 @@ def submit_quick_idea(control, owner, raw_text):
     store = EditorialStore(control.db)
     draft_id = store.stage_candidate(payload)
     job_id, _ = store.submit_candidate(draft_id, owner)
+    scheduled_posts.track_operator_idea(control.db, job_id, owner)
     return candidate_page(control, job_id)
 
 
@@ -3075,6 +3078,11 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         buttons.inline_keyboard.append([InlineKeyboardButton(text=tr("Copy command"),
             copy_text={"text": f"/revise {match[1]} {match[2]} "})])
         return body, buttons
+    if data in {"news_alerts:0", "news_alerts:1"}:
+        if not operator():
+            raise ValueError
+        scheduled_posts.set_news_alerts(control.db, data.endswith(":1"))
+        return navigation(control, "alerts")
     if data == "sched_list":
         if not operator():
             raise ValueError
@@ -4503,32 +4511,32 @@ async def send_notifications(bot, control, allowed):
             try:
                 idea_alert = scheduled_posts.claim_operator_idea_alert(control.db, allowed)
                 if idea_alert:
-                    for uid in sorted(allowed):
-                        with language_context(control, uid):
-                            if idea_alert["stage"] == "ready" and idea_alert["inv_id"]:
-                                header = tr("✅ Your submitted idea is ready to publish")
-                                kb = keyboard([
-                                    [("👁 Open post", f"posts:Telegram:{idea_alert['inv_id']}:fa"), ("✍️ Ready posts", "desk")],
-                                ])
-                            elif idea_alert["stage"] == "discarded":
-                                header = tr("💡 Your submitted idea was reviewed (not shortlisted)")
-                                kb = keyboard([
-                                    [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{idea_alert['editorial_id']}")],
-                                    [("👁 View details", f"candidate:{idea_alert['editorial_id']}"), ("Menu", "home")],
-                                ])
-                            else:
-                                header = tr("💡 Your submitted idea needs source confirmation or quick drafting")
-                                kb = keyboard([
-                                    [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{idea_alert['editorial_id']}")],
-                                    [("👁 View details", f"candidate:{idea_alert['editorial_id']}"), ("Menu", "home")],
-                                ])
-                            body = f"{header}\n\n{clean_text(idea_alert['name'], 120)}"
-                            if idea_alert["summary"]:
-                                body += f"\n\n{clean_text(idea_alert['summary'], 220)}"
-                            try:
-                                await bot.send_message(uid, body, reply_markup=kb, link_preview_options=NO_PREVIEW, protect_content=True)
-                            except (TelegramAPIError, OSError, TimeoutError):
-                                pass
+                    uid = idea_alert["owner"]
+                    with language_context(control, uid):
+                        if idea_alert["stage"] == "ready" and idea_alert["inv_id"]:
+                            header = tr("✅ Your submitted idea is ready to publish")
+                            kb = keyboard([
+                                [("👁 Open post", f"posts:Telegram:{idea_alert['inv_id']}:fa"), ("✍️ Ready posts", "desk")],
+                            ])
+                        elif idea_alert["stage"] == "discarded":
+                            header = tr("💡 Your submitted idea was reviewed (not shortlisted)")
+                            kb = keyboard([
+                                [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{idea_alert['editorial_id']}")],
+                                [("👁 View details", f"candidate:{idea_alert['editorial_id']}"), ("Menu", "home")],
+                            ])
+                        else:
+                            header = tr("💡 Your submitted idea needs source confirmation or quick drafting")
+                            kb = keyboard([
+                                [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{idea_alert['editorial_id']}")],
+                                [("👁 View details", f"candidate:{idea_alert['editorial_id']}"), ("Menu", "home")],
+                            ])
+                        body = f"{header}\n\n{clean_text(idea_alert['name'], 120)}"
+                        if idea_alert["summary"]:
+                            body += f"\n\n{clean_text(idea_alert['summary'], 220)}"
+                        try:
+                            await bot.send_message(uid, body, reply_markup=kb, link_preview_options=NO_PREVIEW, protect_content=True)
+                        except (TelegramAPIError, OSError, TimeoutError):
+                            pass
             except Exception as error:
                 logging.getLogger(__name__).warning("Idea alert tick error: %s", type(error).__name__)
         notice = inbox.claim(control.db, allowed | team.admins())
