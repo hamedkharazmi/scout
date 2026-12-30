@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from contextlib import nullcontext
 import hashlib
 from http.client import HTTPException
 import json
@@ -33,7 +34,8 @@ IMAGE_HEIGHT = 576
 IMAGE_SIZE = IMAGE_WIDTH
 STEPS = 25
 DAILY_LIMIT = 2
-CODEX_DAILY_LIMIT = 10
+CODEX_DAILY_LIMIT = 30
+MAX_IMAGE_DAILY_LIMIT = 1000
 RETENTION = 7 * 86400
 MAX_IMAGE = 5 * 1024 * 1024
 COVER_STYLE = (
@@ -89,8 +91,22 @@ def model_label():
     return CODEX_MODEL_NAME if codex_configured() else MODEL_NAME
 
 
-def daily_limit():
+def daily_limit(db=None):
+    if db is not None and db.execute("SELECT 1 FROM sqlite_schema WHERE name='bot_image_settings'").fetchone():
+        cols = {row[1] for row in db.execute("PRAGMA table_info(bot_image_settings)")}
+        if "daily_limit" in cols:
+            row = db.execute("SELECT daily_limit FROM bot_image_settings WHERE id=1").fetchone()
+            if row and row[0] is not None:
+                return int(row[0])
     return CODEX_DAILY_LIMIT if codex_configured() else DAILY_LIMIT
+
+
+def set_daily_limit(db, value: int):
+    if not 0 <= int(value) <= MAX_IMAGE_DAILY_LIMIT:
+        raise ValueError("Invalid daily image limit")
+    initialize(db)
+    with nullcontext() if db.in_transaction else db:
+        db.execute("UPDATE bot_image_settings SET daily_limit=? WHERE id=1", (int(value),))
 
 
 def credential():
@@ -108,7 +124,7 @@ def credential():
 
 
 def initialize(db):
-    with db:
+    with nullcontext() if db.in_transaction else db:
         db.execute("""CREATE TABLE IF NOT EXISTS bot_post_images(
             job INTEGER PRIMARY KEY REFERENCES investigation_reports(job_id) ON DELETE CASCADE,
             actor INTEGER NOT NULL, fingerprint TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -116,8 +132,12 @@ def initialize(db):
         db.execute("""CREATE TABLE IF NOT EXISTS bot_image_calls(
             id INTEGER PRIMARY KEY, started REAL NOT NULL, state TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS bot_image_settings(
-            id INTEGER PRIMARY KEY CHECK(id=1), automatic INTEGER NOT NULL CHECK(automatic IN (0,1)))""")
-        db.execute("INSERT OR IGNORE INTO bot_image_settings VALUES (1,0)")
+            id INTEGER PRIMARY KEY CHECK(id=1), automatic INTEGER NOT NULL CHECK(automatic IN (0,1)),
+            daily_limit INTEGER)""")
+        cols = {row[1] for row in db.execute("PRAGMA table_info(bot_image_settings)")}
+        if "daily_limit" not in cols:
+            db.execute("ALTER TABLE bot_image_settings ADD COLUMN daily_limit INTEGER")
+        db.execute("INSERT OR IGNORE INTO bot_image_settings(id, automatic) VALUES (1,0)")
 
 
 def automatic(db):
@@ -282,7 +302,8 @@ def prune(db, now):
 
 
 def room(db):
-    return used(db) < daily_limit() and not db.execute(
+    cap = daily_limit(db)
+    return (cap == 0 or used(db) < cap) and not db.execute(
         "SELECT 1 FROM bot_image_calls WHERE started>=? AND state IN ('quota','connection')", (utc_start(time.time()),)).fetchone()
 
 

@@ -269,6 +269,7 @@ def next_review_slot():
 LIMIT_OPTIONS = {
     "codex": ("Shared Codex calls", (16, 32, 64, 100, 200, 300)),
     "writing": ("Writing batches", (1, 4, 8, 16, 24, post_desk.MAX_WRITING_BATCHES)),
+    "images": ("Daily images", (10, 20, 30, 50, 100, 0)),
     "documents": ("Documentation checks", (24, 48, 96, 144, MAX_DOCUMENT_CHECKS)),
     "monid": ("Monid searches per platform", (1, 2, 4, 6, 8)),
     "candidates": ("Candidate admissions", (25, 50, 100, 200, 500)),
@@ -281,6 +282,7 @@ LIMIT_OPTIONS = {
 LIMIT_DESCRIPTIONS = {
     "codex": "Total Codex calls for editorial review, research and writing. The provider's included allowance also applies.",
     "writing": "Writing and translation batches, up to three items per batch.",
+    "images": "Daily cover image generations for Ready posts (UTC). Uses your shared Codex allowance; Off removes the separate image cap.",
     "documents": "Automatic documentation checks that can turn project leads into eligible editorial candidates.",
     "monid": "One search per platform in each round. The total daily limit is three times this setting.",
     "candidates": "New editorial jobs admitted per UTC day.",
@@ -293,9 +295,11 @@ LIMIT_DESCRIPTIONS = {
 
 def current_limits(db):
     post_desk.initialize(db)
+    post_images.initialize(db)
     limits = Operations(db).settings()
     start = post_desk.utc_start(time.time())
     used, limits["writing"] = post_desk.writing_limits(db, start)
+    limits["images"] = post_images.daily_limit(db)
     limits["documents"] = ProjectBacklog(db).limit()
     limits["monid"] = MonidDiscovery(db).limit()
     limits["evidence"] = InvestigationStore(db).settings()["request_budget"]
@@ -318,6 +322,7 @@ def daily_limits_page(control):
     for queue in ("editorial","research"):
         usage[queue+"_queue"] = ops.queue_count(queue)
     usage["writing"] = post_desk.writing_limits(db, start)[0]
+    usage["images"] = post_images.used(db)
     usage["documents"] = ProjectBacklog(db).usage()
     usage["evidence"] = db.execute("SELECT count(*) FROM investigation_fetches WHERE started_at>=?", (start,)).fetchone()[0]
     monid_usage={row["platform"]:row["searches"] for row in MonidDiscovery(db).daily(start)}
@@ -351,7 +356,7 @@ def edit_limit(control, data):
     label, options = LIMIT_OPTIONS[key]
     current = current_limits(db)[key]
     if not args:
-        choices = [(str(n), f"limit:{key}:{current}:{n}") for n in options if n != current]
+        choices = [(limit_value(n), f"limit:{key}:{current}:{n}") for n in options if n != current]
         rows = [choices[:3], choices[3:], [("Custom value",f"input:limit_custom:{key}:{current}")],
                 [("Cancel", "daily_limits")]]
         body = tr("{0} · Current {1}\nChoose a new limit.", tr(label), limit_value(current))
@@ -362,7 +367,12 @@ def edit_limit(control, data):
     if len(args) not in (2, 3):
         raise ValueError
     new = int(args[1])
-    minimum, maximum = {"writing": (1, post_desk.MAX_WRITING_BATCHES), "documents": (1, MAX_DOCUMENT_CHECKS), "monid": (1,MONID_MAX_ROUNDS)}.get(key, (0, 10000))
+    minimum, maximum = {
+        "writing": (1, post_desk.MAX_WRITING_BATCHES),
+        "images": (0, post_images.MAX_IMAGE_DAILY_LIMIT),
+        "documents": (1, MAX_DOCUMENT_CHECKS),
+        "monid": (1, MONID_MAX_ROUNDS),
+    }.get(key, (0, 10000))
     if not minimum <= new <= maximum:
         raise ValueError
     if str(current) != args[0]:
@@ -376,6 +386,8 @@ def edit_limit(control, data):
         if current_limits(db)[key] == current:
             if key == "writing":
                 db.execute("INSERT OR REPLACE INTO bot_writing_limits VALUES (1,?)", (new,))
+            elif key == "images":
+                post_images.set_daily_limit(db, new)
             elif key == "documents":
                 ProjectBacklog(db).configure(new)
             elif key == "monid":
@@ -2868,10 +2880,11 @@ def receipt_page(control, owner, platform, identifier):
 def image_page(control, actor, job, locale):
     post_images.initialize(control.db)
     state, token = post_images.view(control.db, actor, job)
+    img_cap = post_images.daily_limit(control.db)
     lines = [tr("🎨 Post image · Report #{0}", job), "",
              tr("Image status · {0}", tr(state)),
              tr("Image model · {0}", post_images.model_label()),
-             tr("Free image requests today · {0}/{1}", post_images.used(control.db), post_images.daily_limit()),
+             tr("Free image requests today · {0}/{1}", post_images.used(control.db), img_cap or "∞"),
              tr("Automatic images · {0}", tr("On" if post_images.automatic(control.db) else "Off"))]
     rows = []
     if state == "ready":
@@ -2885,7 +2898,8 @@ def image_page(control, actor, job, locale):
             rows.append(img_row)
         enabled = post_images.automatic(control.db)
         rows.append([("Pause automatic images" if enabled else "Enable automatic images",
-                      f"image_auto:{job}:{locale}:{int(not enabled)}")])
+                      f"image_auto:{job}:{locale}:{int(not enabled)}"),
+                     ("⏱ Image limit", "limit:images")])
     else:
         lines.append(tr("Cloudflare Free image generation needs setup."))
     try:
