@@ -1984,7 +1984,8 @@ def x2tg_preview_keyboard(row, db=None):
     rows.append([("💬 Ask Codex to revise", f"input:x2tg_revise:{draft_id}")])
     rows.append([("🎨 Generate image", f"x2tg_img:{draft_id}"), ("🖼 Image with logo/ref", f"input:x2tg_ref_img:{draft_id}")])
     rows.append([("🔁 Regenerate", f"x2tg_regen:{draft_id}"), ("✏️ Edit text", f"input:x2tg_edit:{draft_id}")])
-    rows.append([("🔗 Set tool link", f"input:x2tg_link:{draft_id}"), ("📎 Attach media", f"input:x2tg_media:{draft_id}")])
+    link_label = "🔗 Set tool link" if row["source_url"] else "⚠️ Add tool link (none)"
+    rows.append([(link_label, f"input:x2tg_link:{draft_id}"), ("📎 Attach media", f"input:x2tg_media:{draft_id}")])
     rows.append([("🗑 Discard", f"x2tg_del:{draft_id}"), ("Menu", "home")])
     return keyboard(rows)
 

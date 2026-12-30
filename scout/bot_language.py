@@ -1137,4 +1137,5 @@ PERSIAN.update({
     "Daily images": "تصاویر روزانه",
     "Daily cover image generations for Ready posts (UTC). Uses your shared Codex allowance; Off removes the separate image cap.": "سقف ساخت تصویر کاور روزانه برای پست‌های آماده (UTC). از سهمیهٔ مشترک کدکس استفاده می‌کند؛ حالت خاموش سقف جداگانهٔ تصویر را برمی‌دارد.",
     "⏱ Image limit": "⏱ سقف تصویر",
+    "⚠️ Add tool link (none)": "⚠️ افزودن لینک ابزار (خالی)",
 })

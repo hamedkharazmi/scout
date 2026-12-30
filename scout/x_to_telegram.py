@@ -189,8 +189,33 @@ def _fxtwitter_links(tweet):
     return links
 
 
+def _clean_x2tg_url(raw):
+    """Validate a public HTTPS link for X → Telegram, preserving query parameters like ?aff= or ?ref=."""
+    if not isinstance(raw, str):
+        raise ScoutError(tr("Use a valid HTTPS website or GitHub repository URL."))
+    value = raw.strip().rstrip(".,);]!?")
+    if not value or len(value) > 512 or any(ch.isspace() or ord(ch) < 32 for ch in value):
+        raise ScoutError(tr("Use a valid HTTPS website or GitHub repository URL."))
+    parts = urlsplit(value)
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme != "https"
+        or not host
+        or parts.username is not None
+        or parts.password is not None
+        or parts.port not in (None, 443)
+        or not re.fullmatch(r"[a-z0-9.-]+\.[a-z][a-z0-9-]*", host)
+        or host.endswith((".localhost", ".local", ".internal"))
+    ):
+        raise ScoutError(tr("Use a valid HTTPS website or GitHub repository URL."))
+    rebuilt = f"https://{host}{parts.path or '/'}" if parts.path or parts.query else f"https://{host}"
+    if parts.query:
+        rebuilt += f"?{parts.query}"
+    return rebuilt
+
+
 def _extract_source_url(text, extra_links=()):
-    """Extract up to 4 distinct clean non-X URLs (returned joined by newline for multi-link X posts)."""
+    """Extract up to 4 distinct clean non-X URLs (preserving query strings like ?aff= / ?ref=)."""
     candidates = [*extra_links]
     for match in LINK.finditer(text or ""):
         candidates.append(match.group().rstrip(".,);]!?"))
@@ -199,7 +224,7 @@ def _extract_source_url(text, extra_links=()):
         if not isinstance(raw, str):
             continue
         try:
-            clean = reviewable_url(raw)
+            clean = _clean_x2tg_url(raw)
         except (ScoutError, ValueError):
             continue
         host = (urlsplit(clean).hostname or "").lower()
@@ -452,7 +477,7 @@ def update_draft_source_url(db, owner, draft_id, raw_url):
     for token in re.split(r"\s+", (raw_url or "").strip()):
         if not token:
             continue
-        cleaned = reviewable_url(token.rstrip(".,);]!?"))
+        cleaned = _clean_x2tg_url(token)
         if cleaned not in found:
             found.append(cleaned)
         if len(found) >= 4:

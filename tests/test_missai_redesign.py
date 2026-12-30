@@ -941,15 +941,15 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fetched["media_bytes"], b"MP4DATA")
                 self.assertEqual(fetched["source_url"], "https://loremotion.com/")
 
-                # Multi-link X post preserves all non-X links and renders clickable lines above signature.
-                multi = x_to_telegram._extract_source_url("تست https://app.one.dev/try و https://github.com/org/repo")
-                self.assertEqual(multi, "https://app.one.dev/try\nhttps://github.com/org/repo")
+                # Multi-link & query-string referral links (like ?aff=...) are preserved cleanly.
+                multi = x_to_telegram._extract_source_url("تست https://sub.omniai.cc/register?aff=f05731fe9b14 و https://github.com/org/repo")
+                self.assertEqual(multi, "https://sub.omniai.cc/register?aff=f05731fe9b14\nhttps://github.com/org/repo")
                 from scout import channel_posts
                 rendered = channel_posts.with_source_link(x_to_telegram.render_telegram(expanded), multi, "fa")
-                self.assertIn("🔗 لینک ۱ (app.one.dev)", rendered)
+                self.assertIn("🔗 لینک ۱ (sub.omniai.cc)", rendered)
                 self.assertIn("🔗 لینک ۲ (github.com)", rendered)
                 urls_in_ent = [e.url for e in rendered.entities if e.type == "text_link"]
-                self.assertIn("https://app.one.dev/try", urls_in_ent)
+                self.assertIn("https://sub.omniai.cc/register?aff=f05731fe9b14", urls_in_ent)
                 self.assertIn("https://github.com/org/repo", urls_in_ent)
 
                 # Verify Codex revision + cover image generation replacing X media
@@ -1201,8 +1201,8 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                     parsed = scheduled_posts.parse_slots_text("۱۱:۳۰، ۱۵:۳۰ 19:00 22:00")
                     self.assertEqual(parsed, ["11:30", "15:30", "19:00", "22:00"])
                     scheduled_posts.set_slots(db, parsed)
-                    # Anchor at 10:00 Tehran (06:30 UTC)
-                    t10_tehran = datetime(2026, 12, 30, 6, 30, tzinfo=UTC).timestamp()
+                    # Anchor on a clean future day at 10:00 Tehran (06:30 UTC) so wall-clock publishes don't collide
+                    t10_tehran = datetime(2027, 1, 2, 6, 30, tzinfo=UTC).timestamp()
                     s1_ts, s1_lbl = scheduled_posts.next_free_slot(db, now=t10_tehran)
                     self.assertIn("11:30", s1_lbl)
                     d1 = x_to_telegram.save_draft(db, 456, x_text="Tool Alpha free", telegram_fa="🔥 ابزار رایگان آلفا\n\n🔹 تست", source_url="https://alpha.example.org/")
