@@ -205,9 +205,12 @@ class MissAIRedesignTests(unittest.IsolatedAsyncioTestCase):
         # 1-tap Hookier queues a draft rewrite request immediately without typing.
         req_body, _ = callback_view(self.store.control, hookier, user_id=123)
         self.assertTrue(req_body)
-        # Telegram draft card exposes 1-tap Copy Telegram button.
+        # Telegram draft card exposes 1-tap Next Free Slot & More tools (with Copy Telegram inside).
         _, tg_keys = callback_view(self.store.control, f"posts:Telegram:{job}:fa", user_id=123)
-        tg_copy = [b.copy_text.text for row in tg_keys.inline_keyboard for b in row if getattr(b, "copy_text", None)]
+        tg_cbs = [b.callback_data for row in tg_keys.inline_keyboard for b in row if b.callback_data]
+        self.assertIn(f"post_more:Telegram:{job}:fa", tg_cbs)
+        _, more_keys = callback_view(self.store.control, f"post_more:Telegram:{job}:fa", user_id=123)
+        tg_copy = [b.copy_text.text for row in more_keys.inline_keyboard for b in row if getattr(b, "copy_text", None)]
         self.assertTrue(any("ابزار رایگان" in t for t in tg_copy))
 
         # Candidate card shows clickable source link, and Skip & Hide immediately removes it from Picks.

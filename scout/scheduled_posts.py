@@ -203,6 +203,35 @@ def next_free_slot(db, now: float | None = None, *, after: float | None = None, 
     return fallback, short_slot_label(fallback, now=now)
 
 
+def upcoming_slot_choices(db, now: float | None = None, limit: int = 6) -> list[dict]:
+    """Return the next `limit` configured Tehran slots with occupied status for dynamic Schedule Picker."""
+    initialize(db)
+    now = time.time() if now is None else now
+    floor = now + 15 * 60
+    slots = get_slots(db)
+    occupied = _occupied_timestamps(db, now)
+    local_now = tehran_dt(now)
+    base_day = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    out = []
+    for day_offset in range(4):
+        day = base_day + timedelta(days=day_offset)
+        for hhmm in slots:
+            h, m = map(int, hhmm.split(":"))
+            cand_local = day.replace(hour=h, minute=m)
+            cand_ts = (cand_local - TEHRAN_OFFSET).replace(tzinfo=UTC).timestamp()
+            if cand_ts < floor:
+                continue
+            busy = any(abs(cand_ts - taken) < 30 * 60 for taken in occupied)
+            out.append({
+                "ts": int(cand_ts),
+                "label": short_slot_label(cand_ts, now=now),
+                "occupied": busy,
+            })
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def track_operator_idea(db, editorial_id: int, owner: int):
     """Record a manually submitted user idea so ONLY user-submitted ideas trigger completion alerts."""
     initialize(db)

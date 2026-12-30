@@ -166,11 +166,18 @@ def feedback_buttons(prefix, job_id, *, more=False):
 
 
 def home(control):
+    sched_count = scheduled_posts.count_scheduled(control.db) if operator() else 0
+    sched_btn = (
+        (f"{tr('📅 Scheduled queue')} · {sched_count}", "sched_list")
+        if sched_count else
+        ("📅 Scheduled queue", "sched_list")
+    )
+    last_row = [("⚙ Settings", "settings"), sched_btn] if operator() else [("⚙ Settings", "settings"), ("Language · فارسی", "language")]
     return tr("✦  Miss AI   /   Scout\n\nOpen Picks for today's best ideas, or Ready posts for X & Telegram drafts.\n\nPaste an X or project link here to add a lead."), keyboard([
         [("📰 News", "ready:News"), ("✍️ Ready posts", "desk")],
         [("🔥 Picks", "shortlist"), ("🔁 X → Telegram", "x2tg")],
         [("＋ Add an idea", "add_idea"), ("Sources", "social_sources")],
-        [("⚙ Settings", "settings"), ("Language · فارسی", "language")],
+        last_row,
     ])
 
 
@@ -227,13 +234,18 @@ def navigation(control, action):
     if action == "alerts":
         news_on = scheduled_posts.news_alerts_enabled(control.db)
         digest_on = scheduled_posts.daily_digest_enabled(control.db)
-        return tr("Alerts\n\nRecommendation alerts are personal. Telegram post alerts and text previews apply to all subscribed reviewers."), keyboard([
+        return tr("🔔 Alerts\n\nControl breaking AI news pings and your calm 10:00 Tehran daily channel digest."), keyboard([
             [("🔕 Mute breaking news alerts", "news_alerts:0") if news_on else ("🔔 Enable breaking news alerts", "news_alerts:1")],
             [("🔕 Mute daily 10:00 digest", "daily_digest:0") if digest_on else ("🔔 Enable daily 10:00 digest", "daily_digest:1")],
+            [("⚙️ Raw channel alerts", "alerts_legacy")],
+            [("Settings", "settings"), ("Menu", "home")],
+        ])
+    if action == "alerts_legacy":
+        return tr("Alerts\n\nRecommendation alerts are personal. Telegram post alerts and text previews apply to all subscribed reviewers."), keyboard([
             [("Recommendation alerts", "recommendations")],
             [("Disable notifications", "setting:notify_off") if state.notifications else ("Enable notifications", "setting:notify_on")],
             [("Hide text in alerts", "setting:raw_off") if state.raw else ("Include text in alerts", "setting:raw_on")],
-            [("Settings", "settings"), ("Menu", "home")],
+            [("🔔 Alerts", "alerts"), ("Menu", "home")],
         ])
     return tr("Telegram collection"), keyboard([
         [("Collected posts", "posts"), ("Health", "health")],
@@ -806,12 +818,93 @@ def statistics_page(control):
     if role_context.get() == "admin":
         lines.append(tr("Shared system totals. Individual items follow your review permissions."))
     return "\n\n".join(lines), keyboard([
-        [("📡 Live activity", "stats_activity:0"), ("Last 7 days", "stats_week")],
-        [("Detailed usage", "daily:today")],
+        [("🏆 Source conversion", "stats_conversion"), ("Last 7 days", "stats_week")],
         [("Source comparison", "stats_sources"), ("Project discovery", "stats_projects:0")],
         [("Queues", "stats_queues"), ("X Free quota", "stats_xquota")],
-        [("⏱ Daily limits", "daily_limits")],
-        [("🩺 Health", "health"), ("Menu", "home")]])
+        [("Detailed usage", "daily:today"), ("🩺 Health", "health")],
+        [("Settings", "settings"), ("Menu", "home")]])
+
+
+def source_conversion_page(control, days=7):
+    db = control.db
+    post_desk.initialize(db)
+    publication_history.initialize(db)
+    now = time.time()
+    cutoff = now - days * 86400
+
+    def source_label(input_id):
+        row = db.execute(
+            """SELECT coalesce('@' || ts.username, ts.title) FROM telegram_ai_posts tap
+               JOIN telegram_sources ts USING(channel_id) WHERE tap.input_id=?""",
+            (input_id,),
+        ).fetchone()
+        if row and row[0]:
+            return "TG · " + clean_text(row[0], 26)
+        row = db.execute(
+            """SELECT fs.url FROM feed_inputs fi JOIN feed_occurrences fo ON fo.id=fi.occurrence_id
+               JOIN feed_sources fs ON fs.id=fo.source_id WHERE fi.input_id=?""",
+            (input_id,),
+        ).fetchone()
+        if row and row[0]:
+            return "Web · " + clean_text(feed_label(row[0]), 26)
+        row = db.execute(
+            """SELECT '@' || xs.handle FROM x_ai_inputs xi JOIN x_ai_grants xg ON xg.id=xi.grant_id
+               JOIN x_sources xs ON xs.id=xg.source_id WHERE xi.input_id=?""",
+            (input_id,),
+        ).fetchone()
+        if row and row[0]:
+            return "X · " + clean_text(row[0], 26)
+        if db.execute("SELECT 1 FROM social_project_leads WHERE input_id=?", (input_id,)).fetchone():
+            return tr("GitHub / Project discovery")
+        if db.execute(
+            "SELECT 1 FROM candidate_drafts cd JOIN editorial_jobs ej ON ej.id=cd.job_id WHERE ej.input_id=?",
+            (input_id,),
+        ).fetchone():
+            return tr("Direct links & ideas")
+        return tr("Other")
+
+    stats = {}
+    def bump(src, key):
+        entry = stats.setdefault(src, {"pub": 0, "neg": 0})
+        entry[key] += 1
+
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publications'").fetchone():
+        for (iid,) in db.execute(
+            "SELECT input_id FROM telegram_publications WHERE confirmed_at>=?", (cutoff,)
+        ):
+            bump(source_label(iid), "pub")
+    for subj, action in db.execute(
+        "SELECT subject, action FROM memory_feedback WHERE recorded_at>=? AND subject LIKE 'input:%'",
+        (cutoff,),
+    ):
+        try:
+            iid = int(subj.split(":", 1)[1])
+        except ValueError:
+            continue
+        if action in ("reject", "not_interesting", "misleading", "already_known"):
+            bump(source_label(iid), "neg")
+    if not stats and days == 7:
+        return source_conversion_page(control, days=30)
+
+    ranked = sorted(
+        stats.items(),
+        key=lambda kv: (kv[1]["pub"], -kv[1]["neg"], kv[0]),
+        reverse=True,
+    )
+    lines = [tr("🏆 Source conversion · Last {0} days", days)]
+    if not ranked:
+        lines.append(tr("No published or archived posts recorded in this window yet."))
+    else:
+        for src, counts in ranked[:10]:
+            tot = counts["pub"] + counts["neg"]
+            pct = int(round(100 * counts["pub"] / tot)) if tot else 0
+            badge = "🏆" if counts["pub"] > 0 and pct >= 50 else ("⚠️" if counts["pub"] == 0 and counts["neg"] >= 3 else "•")
+            lines.append(f"{badge} {src} — ✅ {counts['pub']} · 🗑 {counts['neg']} ({pct}%)")
+    other_days = 30 if days == 7 else 7
+    return "\n\n".join(lines), keyboard([
+        [(tr("Last {0} days", other_days), f"stats_conversion:{other_days}"), ("Source comparison", "stats_sources")],
+        [("📊 Statistics", "statistics"), ("Menu", "home")],
+    ])
 
 
 def weekly_statistics(control):
@@ -1428,8 +1521,13 @@ def candidate_page(control, job_id):
             buttons.insert(0, [("⚡ Draft for Telegram now (~15s)", f"quick_draft_tg:{job_id}")])
         if item["state"] in ("queued", "running") or (investigation and investigation["state"] in ("queued", "running")):
             buttons.insert(1 if not has_ready_copy else 0, [("🔄 Refresh status", f"candidate:{job_id}")])
-        buttons.append([("👎 Skip & Hide", f"candidate:skip:{job_id}")])
-    if evaluation:
+        if evaluation:
+            buttons.append([(FEEDBACK_LABELS["approve"], f"candidate:decision:{job_id}:approve"),
+                            ("👎 Skip & Hide", f"candidate:skip:{job_id}")])
+            buttons.append([("More feedback", f"feedback:candidate:{job_id}")])
+        else:
+            buttons.append([("👎 Skip & Hide", f"candidate:skip:{job_id}")])
+    elif evaluation:
         buttons.extend(feedback_buttons("candidate", job_id))
     markup = keyboard([*buttons, [("🔥 Picks", "shortlist"), ("Menu", "home")]])
     if src := candidate_source_url(item.get("text", "")):
@@ -1632,7 +1730,7 @@ def typography(body, buttons):
     if not heading:
         return {}
     entities = [MessageEntity(type="bold", offset=0, length=units(heading))]
-    if (body.count("\n\n") >= 3 and any(a.startswith("inspect:") and ":X:" in a for a in actions)
+    if (body.count("\n\n") >= 3 and any((a.startswith("inspect:") and ":X:" in a) or a.startswith("post_more:X:") for a in actions)
             and buttons.inline_keyboard and (buttons.inline_keyboard[0][0].copy_text or buttons.inline_keyboard[0][0].url)):
         first, title, text = body.split("\n\n", 2)
         draft, footer = text.rsplit("\n\n", 1)
@@ -1966,6 +2064,7 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
     if target == "Telegram" and not telegram_ready:
         body[-1] += "\n" + tr("Short draft · Longer Telegram version queued")
     pending = control.db.execute("SELECT 1 FROM bot_rewrites WHERE job=?", (job,)).fetchone()
+    flag = flags.get(job) if role_context.get() in {"owner", "admin"} else None
     if operator():
         destination_field = "telegram_" + locale if target == "Telegram" else locale
         token = draft_requests.fingerprint(value, destination_field)
@@ -1976,14 +2075,21 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
                       "pending": "Codex request queued", "failed": "Request failed"}
             rows.append([(labels[item["state"]], f"request:view:{item['id']}")])
         if not item or item["state"] in ("answer", "failed"):
-            rows.append([("💬 Ask Codex to revise", f"input:edit:{suffix}")])
-            rows.append([("🔥 Hookier", f"quick_edit:hookier:{suffix}"),
-                         ("✂️ Shorter", f"quick_edit:shorter:{suffix}")])
+            rows.append([("💬 Ask Codex to revise", f"input:edit:{suffix}"),
+                         ("🔥 Hookier", f"quick_edit:hookier:{suffix}")])
+            if flag == "archived":
+                rows.append([("✂️ Shorter", f"quick_edit:shorter:{suffix}"),
+                             ("Restore post", f"move:active:{job}:{target}:{locale}")])
+            else:
+                rows.append([("✂️ Shorter", f"quick_edit:shorter:{suffix}"),
+                             ("Archive", f"move:archived:{job}:{target}:{locale}")])
             rows.append([("Edit manually", f"input:manual:{suffix}"),
                          ("❓ Ask", f"input:ask:{suffix}")])
-            rows.append([("📚 Investigation", report_action), alternate])
         else:
-            rows.append([("📚 Investigation", report_action), alternate])
+            if flag == "archived":
+                rows.append([("Restore post", f"move:active:{job}:{target}:{locale}")])
+            else:
+                rows.append([("Archive", f"move:archived:{job}:{target}:{locale}")])
         if pending:
             rows.append([("Revision pending.", f"revise:{job}:{field}")])
         version_field = "telegram_" + locale if target == "Telegram" else locale
@@ -1992,9 +2098,6 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
             rows.append([("Draft history", f"versions:{job}:{version_field}")])
     else:
         rows.append([("📚 Investigation", report_action), alternate])
-    if len(targets) == 2:
-        switch = "Telegram" if target == "X" else "X"
-        rows.append([(tr("View {0} version", tr(switch)), f"posts:{switch}:{job}:{locale}")])
     if len(cards) > 1:
         nav = []
         if index:
@@ -2002,15 +2105,10 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
         if index + 1 < len(cards):
             nav.append(("Next ›", link(cards[index + 1][0]["id"], locale)))
         rows.append(nav)
-    if role_context.get() in {"owner", "admin"}:
-        flag = flags.get(job)
-        if flag == "archived":
-            rows.append([("Restore post", f"move:active:{job}:{target}:{locale}")])
-        else:
-            save = ("Unsave", "active") if flag == "saved" else ("Save for later", "saved")
-            rows.append([(save[0], f"move:{save[1]}:{job}:{target}:{locale}"),
-                         ("Archive", f"move:archived:{job}:{target}:{locale}")])
-    rows.append([("✍️ Ready posts", "desk"), ("Menu", "home")])
+    if operator():
+        rows.append([("🛠 More tools", f"post_more:{target}:{job}:{locale}"), ("✍️ Ready posts", "desk")])
+    else:
+        rows.append([("✍️ Ready posts", "desk"), ("Menu", "home")])
     if telegram_ready:
         sent = control.db.execute("SELECT channel,message FROM channel_posts WHERE input_id=?",
                                   (row["input_id"],)).fetchone()
@@ -2019,26 +2117,22 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
             top_actions.append(("Publication status", f"publication:{job}"))
         elif channel_posts.destination() and not pending:
             top_actions.append(("Preview publication", f"previewtg:{job}:{locale}"))
-        if operator() and not sent and value.get("telegram_en") and value.get("telegram_fa"):
-            top_actions.append(("🎨 Post image", f"image_page:{job}:{locale}"))
+            if operator():
+                _, next_lbl = scheduled_posts.next_free_slot(control.db)
+                with_link_len = channel_posts.units(channel_posts.with_source_link(draft, url, locale) if url else draft)
+                has_img = bool(channel_posts.ready_image(control.db, user_id, job)) and with_link_len <= channel_posts.CAPTION_LIMIT
+                media_mode = "img" if has_img else "txt"
+                top_actions.append((f"➕ {next_lbl}", f"sched_next:ready:{job}:{locale}:{media_mode}:src"))
         if top_actions:
             rows.insert(0, top_actions)
         tg_markup = keyboard(rows)
-        copy_with_link = f"{draft}\n\n🔗 {url}" if url else draft
-        copy_payload = (
-            copy_with_link if len(copy_with_link.encode("utf-16-le")) <= 512
-            else draft if len(draft.encode("utf-16-le")) <= 512
-            else text if len(text.encode("utf-16-le")) <= 512
-            else None
-        )
-        if copy_payload:
-            copy_row = [
-                InlineKeyboardButton(text=tr("📋 Copy Telegram"), copy_text={"text": copy_payload}),
-                InlineKeyboardButton(text=tr("↗ Source"), url=url),
-            ]
-            if url and url not in copy_payload and len(url.encode("utf-16-le")) <= 512:
-                copy_row.append(InlineKeyboardButton(text=tr("Copy link"), copy_text={"text": url}))
-            tg_markup.inline_keyboard.insert(1 if top_actions else 0, copy_row)
+        second_row = []
+        if operator() and not sent and value.get("telegram_en") and value.get("telegram_fa"):
+            second_row.append(InlineKeyboardButton(text=tr("🎨 Post image"), callback_data=f"image_page:{job}:{locale}"))
+        if url:
+            second_row.append(InlineKeyboardButton(text=tr("↗ Source"), url=url))
+        if second_row:
+            tg_markup.inline_keyboard.insert(1 if top_actions else 0, second_row)
         return draft, tg_markup
     if target == "X" and operator():
         linked = None
@@ -2070,6 +2164,47 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
     elif not full_copy and len(url.encode("utf-16-le")) <= 512:
         buttons.inline_keyboard.insert(1, [InlineKeyboardButton(text=tr("Copy link"), copy_text={"text": url})])
     return "\n\n".join(body), buttons
+
+
+def post_more_page(control, user_id, target, job, locale):
+    eligible, flags = available_posts(control, user_id)
+    pair = next(((r, u) for r, u in eligible if r["id"] == job and r["result"]), None)
+    if not pair:
+        raise ScoutError(tr("This post is no longer available. Open Ready posts again."))
+    row, url = pair
+    value = json.loads(row["result"])
+    title = value["title"] if locale == "fa" else re.sub(r"^\[(Both|X|Telegram)\]\s*", "", row["name"])
+    other = "en" if locale == "fa" else "fa"
+    targets = post_desk.route_targets(row, value)
+    flag = flags.get(job)
+    save = ("Unsave", "active") if flag == "saved" else ("Save for later", "saved")
+    version_field = "telegram_" + locale if target == "Telegram" else locale
+    rows = [
+        [("📚 Investigation", f"inspect:{job}:{target}:{locale}"),
+         ("English" if locale == "fa" else "فارسی", f"posts:{target}:{job}:{other}")],
+    ]
+    row2 = [(save[0], f"move:{save[1]}:{job}:{target}:{locale}")]
+    if len(targets) == 2:
+        switch = "Telegram" if target == "X" else "X"
+        row2.append((tr("View {0} version", tr(switch)), f"posts:{switch}:{job}:{locale}"))
+    rows.append(row2)
+    if control.db.execute("SELECT 1 FROM draft_versions WHERE job=? AND field=? LIMIT 1",
+                          (job, version_field)).fetchone():
+        rows.append([("Draft history", f"versions:{job}:{version_field}")])
+    rows.append([("✍️ Back to post", f"posts:{target}:{job}:{locale}"), ("Menu", "home")])
+    markup = keyboard(rows)
+    if target == "Telegram" and value.get("telegram_" + locale):
+        draft = channel_posts.draft(row, url, "telegram_" + locale)
+        copy_with_link = f"{draft}\n\n🔗 {url}" if url else draft
+        copy_payload = (
+            copy_with_link if len(copy_with_link.encode("utf-16-le")) <= 512
+            else draft if len(draft.encode("utf-16-le")) <= 512
+            else value["telegram_" + locale].strip() if len(value["telegram_" + locale].strip().encode("utf-16-le")) <= 512
+            else None
+        )
+        if copy_payload:
+            markup.inline_keyboard.insert(0, [InlineKeyboardButton(text=tr("📋 Copy Telegram"), copy_text={"text": copy_payload})])
+    return tr("🛠 More tools · {0}", clean_text(title, 80)), markup
 
 
 def pager(prefix, page, remaining):
@@ -2559,7 +2694,7 @@ def inbox_page(control, owner, section=None, page=0):
         count = db.execute(f"SELECT count(*) FROM {table} WHERE state='failed'").fetchone()[0]
         if count:
             rows.append([(f"⚠️ {tr(label)} · {count}", action)])
-    rows.extend([[("🩺 Health","health"),("⏱ Daily limits","daily_limits")],[("Menu","home")]])
+    rows.append([("Settings", "settings"), ("Menu", "home")])
     return "\n\n".join(lines), keyboard(rows)
 
 
@@ -2764,13 +2899,6 @@ def image_page(control, actor, job, locale):
 
 
 def schedule_picker_page(kind, target_id, locale, media_mode, src_mode, *, control=None, owner=None):
-    slots = [
-        ("⏱ +2h", "in_2h"),
-        ("⏱ +4h", "in_4h"),
-        ("☀️ 11:00 Tehran", "t_11"),
-        ("🌆 18:00 Tehran", "t_18"),
-        ("🌙 21:00 Tehran", "t_21"),
-    ]
     lines = [tr("⏰ Schedule publication to @TheMissAI")]
     if control is not None and owner:
         try:
@@ -2783,21 +2911,24 @@ def schedule_picker_page(kind, target_id, locale, media_mode, src_mode, *, contr
             pass
     lines.append(tr("Choose when Scout should automatically publish this approved post:"))
     now_ts = time.time()
-    today_tehran = scheduled_posts.format_tehran(now_ts).split(" ")[0]
     rows = []
     if control is not None:
         _, next_lbl = scheduled_posts.next_free_slot(control.db, now=now_ts)
         rows.append([(f"➕ {tr('Next free slot')} ({next_lbl})",
                       f"sched_next:{kind}:{target_id}:{locale}:{media_mode}:{src_mode}")])
-    for label, key in slots:
-        _, tehran_str = scheduled_posts.compute_slot(key, now=now_ts)
-        date_part, clock_part = tehran_str.split(" ")[0], tehran_str.split(" ")[1]
-        if key.startswith("in_"):
-            btn_text = f"{tr(label)} ({clock_part})"
-        else:
-            day_tag = tr("Today") if date_part == today_tehran else tr("Tomorrow")
-            btn_text = f"{tr(label)} · {day_tag}"
-        rows.append([(btn_text, f"sched_set:{kind}:{target_id}:{locale}:{media_mode}:{src_mode}:{key}")])
+    _, t2 = scheduled_posts.compute_slot("in_2h", now=now_ts)
+    _, t4 = scheduled_posts.compute_slot("in_4h", now=now_ts)
+    rows.append([
+        (f"{tr('⏱ +2h')} ({t2.split(' ')[1]})", f"sched_set:{kind}:{target_id}:{locale}:{media_mode}:{src_mode}:in_2h"),
+        (f"{tr('⏱ +4h')} ({t4.split(' ')[1]})", f"sched_set:{kind}:{target_id}:{locale}:{media_mode}:{src_mode}:in_4h"),
+    ])
+    if control is not None:
+        choices = scheduled_posts.upcoming_slot_choices(control.db, now=now_ts, limit=6)
+        slot_btns = []
+        for ch in choices:
+            tag = f"{ch['label']} · {tr('Busy')}" if ch["occupied"] else f"⏰ {ch['label']}"
+            slot_btns.append((tag, f"sched_slot:{kind}:{target_id}:{locale}:{media_mode}:{src_mode}:{ch['ts']}"))
+        rows.extend([slot_btns[i:i + 2] for i in range(0, len(slot_btns), 2)])
     back = f"posts:Telegram:{target_id}:{locale}" if kind == "ready" else f"x2tg_view:{target_id}"
     rows.append([("Cancel", back), ("📅 Scheduled queue", "sched_list")])
     return "\n\n".join(lines), keyboard(rows)
@@ -2959,6 +3090,10 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
             return run_history_page(control)
         if data == "stats_week":
             return weekly_statistics(control)
+        if data == "stats_conversion":
+            return source_conversion_page(control, days=7)
+        if match := re.fullmatch(r"stats_conversion:(7|30)", data):
+            return source_conversion_page(control, days=int(match[1]))
         if data == "stats_xquota":
             return x_quota_statistics(control)
         if data == "stats_queues":
@@ -3052,14 +3187,47 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         return post_page(control, user_id, job, field[-2:], "Telegram" if field.startswith("telegram_") else "X")
     if match := re.fullmatch(r"box:(requests|review|recommendations|saved|archived):(\d{1,5})", data):
         return inbox_page(control, user_id, match[1], int(match[2]))
+    if match := re.fullmatch(r"post_more:(X|Telegram):(\d+):(en|fa)", data):
+        if not operator():
+            raise ValueError
+        return post_more_page(control, user_id, match[1], positive(match[2]), match[3])
     if match := re.fullmatch(r"move:(active|saved|archived):(\d+):(X|Telegram):(fa|en)", data):
         job = positive(match[2])
-        ready, _ = available_posts(control, user_id)
+        ready, flags = available_posts(control, user_id)
+        next_job = None
+        if match[1] == "archived":
+            tg_sub, x_sub = publication_history.submitted(control.db, user_id) if operator() else (set(), set())
+            remaining_ids = []
+            for r, _ in ready:
+                if r["id"] == job or flags.get(r["id"]) == "archived" or not r["result"]:
+                    continue
+                v = json.loads(r["result"])
+                if not (v.get("fa") and v.get("en")):
+                    continue
+                if match[3] not in post_desk.route_targets(r, v):
+                    continue
+                if match[3] == "Telegram" and (not v.get("telegram_" + match[4]) or r["input_id"] in tg_sub):
+                    continue
+                if match[3] == "X" and r["id"] in x_sub:
+                    continue
+                remaining_ids.append(r["id"])
+            if remaining_ids:
+                next_job = remaining_ids[0]
         inbox.move(control.db, user_id, job, match[1], ready=ready)
         if match[1] == "archived":
+            if next_job is not None:
+                body, markup = post_page(control, user_id, next_job, match[4], match[3])
+                if markup:
+                    markup.inline_keyboard.append([
+                        InlineKeyboardButton(
+                            text=tr("↩️ Restore archived post"),
+                            callback_data=f"move:active:{job}:{match[3]}:{match[4]}",
+                        )
+                    ])
+                return body, markup
             return tr("Archived. Find it in Inbox."), keyboard([
                 [("Restore post", f"move:active:{job}:{match[3]}:{match[4]}")],
-                [("✍️ Ready posts","desk"), ("📥 Inbox","inbox")]])
+                [("✍️ Ready posts", "desk"), ("📥 Inbox", "inbox")]])
         copy = post_desk.get_copy(control.db, job)
         if not copy or not copy.get("fa") or not copy.get("en"):
             return investigation_page(control, f"report:{job}")
@@ -3230,6 +3398,39 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
             [("📅 Scheduled queue", "sched_list"), ("❌ Undo", f"sched_cancel:{sid}")],
             [("✍️ Ready posts", "desk"), ("Menu", "home")],
         ])
+    if match := re.fullmatch(r"sched_slot:(ready|x2tg):(\d+):(en|fa):(img|txt|auto):(src|nosrc):(\d{9,12})", data):
+        if not operator():
+            raise ValueError
+        kind, tid, locale, media_mode, src_mode, ts_val = (
+            match[1], positive(match[2]), match[3], match[4], match[5], float(match[6]),
+        )
+        if kind == "ready":
+            sid = scheduled_posts.schedule_ready(
+                control.db, user_id, tid, locale,
+                with_image=(media_mode == "img"),
+                include_source=(src_mode == "src"),
+                publish_at=ts_val,
+            )
+        else:
+            sid = scheduled_posts.schedule_x2tg(
+                control.db, user_id, tid,
+                include_source=(src_mode == "src"),
+                publish_at=ts_val,
+            )
+        when_str = scheduled_posts.format_tehran(ts_val)
+        lines = [tr("✅ Scheduled for {0}\n\nScout will publish this post to @TheMissAI automatically.", when_str)]
+        try:
+            chk = scheduled_posts.quality_check(
+                control.db, user_id, kind, tid, locale,
+                with_image=(media_mode == "img"), include_source=(src_mode == "src"),
+            )
+            lines.append(scheduled_posts.format_checklist(chk))
+        except ScoutError:
+            pass
+        return "\n\n".join(lines), keyboard([
+            [("📅 Scheduled queue", "sched_list"), ("❌ Undo", f"sched_cancel:{sid}")],
+            [("✍️ Ready posts", "desk"), ("Menu", "home")],
+        ])
     if match := re.fullmatch(r"sched_set:(ready|x2tg):(\d+):(en|fa):(img|txt|auto):(src|nosrc):(in_2h|in_4h|t_11|t_18|t_21)", data):
         if not operator():
             raise ValueError
@@ -3318,7 +3519,7 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         return ready_page(control, user_id)
     if data.partition(":")[0] in {"card", "brief", "translate", "original", "backpost"} and user_id:
         return post_action(control, user_id, data)
-    if data in {"settings", "collection", "alerts", "guide", "language", "add_idea", "draft_help"}:
+    if data in {"settings", "collection", "alerts", "alerts_legacy", "guide", "language", "add_idea", "draft_help"}:
         return navigation(control, data)
     if data == "shortlist":
         return shortlist_page(control, user_id=user_id)

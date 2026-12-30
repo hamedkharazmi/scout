@@ -122,7 +122,9 @@ def target(action):
         if len(parts) == 5 and parts[1] == 'note':
             return ('candidate' if parts[2] == 'candidate' else 'report'), int(parts[3])
         return None
-    if parts[0] in {'sched_pick', 'sched_set', 'sched_next'} and len(parts) >= 3 and parts[1] == 'ready':
+    if parts[0] in {'sched_pick', 'sched_set', 'sched_next', 'sched_slot'} and len(parts) >= 3 and parts[1] == 'ready':
+        return 'report', int(parts[2])
+    if parts[0] == 'post_more' and len(parts) == 4:
         return 'report', int(parts[2])
     if parts[0] in {'editorial','move'} and len(parts) >= 3:
         if parts[0] == 'move' or parts[1] == 'retry':
