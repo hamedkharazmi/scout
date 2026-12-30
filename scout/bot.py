@@ -226,8 +226,10 @@ def navigation(control, action):
     state = control.settings()
     if action == "alerts":
         news_on = scheduled_posts.news_alerts_enabled(control.db)
+        digest_on = scheduled_posts.daily_digest_enabled(control.db)
         return tr("Alerts\n\nRecommendation alerts are personal. Telegram post alerts and text previews apply to all subscribed reviewers."), keyboard([
             [("🔕 Mute breaking news alerts", "news_alerts:0") if news_on else ("🔔 Enable breaking news alerts", "news_alerts:1")],
+            [("🔕 Mute daily 10:00 digest", "daily_digest:0") if digest_on else ("🔔 Enable daily 10:00 digest", "daily_digest:1")],
             [("Recommendation alerts", "recommendations")],
             [("Disable notifications", "setting:notify_off") if state.notifications else ("Enable notifications", "setting:notify_on")],
             [("Hide text in alerts", "setting:raw_off") if state.raw else ("Include text in alerts", "setting:raw_on")],
@@ -1852,16 +1854,23 @@ def x2tg_page(control, owner):
     return body, keyboard(rows)
 
 
-def x2tg_preview_keyboard(row):
+def x2tg_preview_keyboard(row, db=None):
     draft_id = row["id"]
+    src_mode = "src" if row["source_url"] else "nosrc"
+    next_label = tr("➕ Next free slot")
+    if db is not None:
+        _, slot_lbl = scheduled_posts.next_free_slot(db)
+        next_label = f"➕ {slot_lbl}"
     rows = []
     if row["source_url"]:
-        rows.append([("🚀 Publish + link", f"x2tg_pub:{draft_id}:src")])
+        rows.append([("🚀 Publish + link", f"x2tg_pub:{draft_id}:src"),
+                     (next_label, f"sched_next:x2tg:{draft_id}:fa:auto:src")])
         rows.append([("🚀 Publish (no link)", f"x2tg_pub:{draft_id}:nosrc"),
-                     ("⏰ Schedule publish", f"sched_pick:x2tg:{draft_id}:fa:auto:src")])
+                     ("⏰ Pick time", f"sched_pick:x2tg:{draft_id}:fa:auto:src")])
     else:
         rows.append([("🚀 Publish to @TheMissAI", f"x2tg_pub:{draft_id}:nosrc"),
-                     ("⏰ Schedule publish", f"sched_pick:x2tg:{draft_id}:fa:auto:nosrc")])
+                     (next_label, f"sched_next:x2tg:{draft_id}:fa:auto:nosrc")])
+        rows.append([("⏰ Pick time", f"sched_pick:x2tg:{draft_id}:fa:auto:nosrc")])
     rows.append([("💬 Ask Codex to revise", f"input:x2tg_revise:{draft_id}")])
     rows.append([("🎨 Generate image", f"x2tg_img:{draft_id}"), ("🖼 Image with logo/ref", f"input:x2tg_ref_img:{draft_id}")])
     rows.append([("🔁 Regenerate", f"x2tg_regen:{draft_id}"), ("✏️ Edit text", f"input:x2tg_edit:{draft_id}")])
@@ -1880,11 +1889,11 @@ async def download_telegram_photo(bot, file_id):
     return data, ext
 
 
-async def send_x2tg_preview(message, row):
+async def send_x2tg_preview(message, row, db=None):
     base = x_to_telegram.render_telegram(row["telegram_fa"])
     preview = channel_posts.with_source_link(base, row["source_url"], "fa") if row["source_url"] else base
     entities = channel_posts.formatting(preview)
-    markup = x2tg_preview_keyboard(row)
+    markup = x2tg_preview_keyboard(row, db=db)
     has_media = bool(row["media_kind"] in ("photo", "video") and (row["media_file_id"] or row["media_bytes"]))
     if has_media and channel_posts.units(preview) <= channel_posts.CAPTION_LIMIT:
         if row["media_kind"] == "photo":
@@ -2744,12 +2753,17 @@ def image_page(control, actor, job, locale):
                       f"image_auto:{job}:{locale}:{int(not enabled)}")])
     else:
         lines.append(tr("Cloudflare Free image generation needs setup."))
+    try:
+        chk = scheduled_posts.quality_check(control.db, actor, "ready", job, locale, with_image=(state == "ready"))
+        lines.append(scheduled_posts.format_checklist(chk))
+    except ScoutError:
+        pass
     lines.append(tr("Generated illustration · Review before use. Active image cache · seven days."))
     rows.extend([[('Refresh', f'image_page:{job}:{locale}'), ('Back to post', f'posts:Telegram:{job}:{locale}')], [('Menu','home')]])
     return "\n".join(lines), keyboard(rows)
 
 
-def schedule_picker_page(kind, target_id, locale, media_mode, src_mode):
+def schedule_picker_page(kind, target_id, locale, media_mode, src_mode, *, control=None, owner=None):
     slots = [
         ("⏱ +2h", "in_2h"),
         ("⏱ +4h", "in_4h"),
@@ -2757,10 +2771,24 @@ def schedule_picker_page(kind, target_id, locale, media_mode, src_mode):
         ("🌆 18:00 Tehran", "t_18"),
         ("🌙 21:00 Tehran", "t_21"),
     ]
-    lines = [tr("⏰ Schedule publication to @TheMissAI"), tr("Choose when Scout should automatically publish this approved post:")]
+    lines = [tr("⏰ Schedule publication to @TheMissAI")]
+    if control is not None and owner:
+        try:
+            chk = scheduled_posts.quality_check(
+                control.db, owner, kind, target_id, locale,
+                with_image=(media_mode == "img"), include_source=(src_mode == "src"),
+            )
+            lines.append(scheduled_posts.format_checklist(chk))
+        except ScoutError:
+            pass
+    lines.append(tr("Choose when Scout should automatically publish this approved post:"))
     now_ts = time.time()
     today_tehran = scheduled_posts.format_tehran(now_ts).split(" ")[0]
     rows = []
+    if control is not None:
+        _, next_lbl = scheduled_posts.next_free_slot(control.db, now=now_ts)
+        rows.append([(f"➕ {tr('Next free slot')} ({next_lbl})",
+                      f"sched_next:{kind}:{target_id}:{locale}:{media_mode}:{src_mode}")])
     for label, key in slots:
         _, tehran_str = scheduled_posts.compute_slot(key, now=now_ts)
         date_part, clock_part = tehran_str.split(" ")[0], tehran_str.split(" ")[1]
@@ -2776,18 +2804,54 @@ def schedule_picker_page(kind, target_id, locale, media_mode, src_mode):
 
 
 def scheduled_queue_page(control, owner):
-    items = scheduled_posts.list_scheduled(control.db)
-    lines = [tr("📅 Scheduled queue · @TheMissAI")]
+    plan = scheduled_posts.today_plan(control.db)
+    lines = [
+        tr("📅 Channel plan · @TheMissAI ({0})", plan["date_str"]),
+        tr("Today · Published {0} · Queued {1} · Open slots {2}",
+           plan["published_count"], plan["scheduled_count"], plan["empty_today"]),
+    ]
+    timeline = []
     rows = []
-    for item in items:
-        title = clean_text(scheduled_posts.describe_item(control.db, item), 40)
-        when = scheduled_posts.format_tehran(item["publish_at"])
-        badge = "🔁" if item["kind"] == "x2tg" else "✍️"
-        lines.append(f"{badge} {title}\n⏰ {when}")
-        rows.append([(f"⏰ {when.split(' ')[1]} · {title[:26]}", f"sched_item:{item['id']}")])
-    if not items:
-        lines.append(tr("No posts scheduled yet. Open any Telegram preview and tap Schedule publish."))
-    rows.append([("✍️ Ready posts", "desk"), ("Menu", "home")])
+    for slot in plan["slots"]:
+        st = slot["status"]
+        if st == "published":
+            timeline.append(f"{slot['clock']} · ✅ {clean_text(slot['title'], 38)}")
+        elif st == "scheduled":
+            timeline.append(f"{slot['clock']} · ⏰ {clean_text(slot['title'], 34)} ({slot['badges']})")
+            rows.append([(f"⏰ {slot['clock']} · {clean_text(slot['title'], 28)}", f"sched_item:{slot['item']['id']}")])
+        elif st == "empty":
+            timeline.append(f"{slot['clock']} · ⬜ {tr('Open slot')}")
+        else:
+            timeline.append(f"{slot['clock']} · · {tr('Passed')}")
+    for ex in plan["extra_today"]:
+        timeline.append(f"{ex['clock']} · ⏰ {clean_text(ex['title'], 34)} ({ex['badges']})")
+        rows.append([(f"⏰ {ex['clock']} · {clean_text(ex['title'], 28)}", f"sched_item:{ex['item']['id']}")])
+    lines.append("\n".join(timeline))
+    if plan["upcoming"]:
+        up_lines = [tr("Upcoming days")]
+        for up in plan["upcoming"][:6]:
+            up_lines.append(f"{up['clock']} · ⏰ {clean_text(up['title'], 34)} ({up['badges']})")
+            rows.append([(f"📅 {up['clock']} · {clean_text(up['title'], 24)}", f"sched_item:{up['item']['id']}")])
+        lines.append("\n".join(up_lines))
+    rows.append([("⚙️ Posting hours", "sched_slots"), ("✍️ Ready posts", "desk")])
+    rows.append([("Menu", "home")])
+    return "\n\n".join(lines), keyboard(rows)
+
+
+def scheduled_slots_page(control):
+    slots = scheduled_posts.get_slots(control.db)
+    lines = [
+        tr("⚙️ Daily posting hours (Tehran)"),
+        tr("Current slots · {0}", " · ".join(slots)),
+        tr("Choose a preset or enter custom Tehran hours. Next free slot always skips occupied slots."),
+    ]
+    rows = [
+        [(tr("3/day · 11:30 · 17:00 · 21:30"), "sched_preset:3")],
+        [(tr("4/day · 11:30 · 15:30 · 19:00 · 22:00"), "sched_preset:4")],
+        [(tr("5/day · 10:30 · 13:30 · 16:30 · 19:30 · 22:30"), "sched_preset:5")],
+        [("✏️ Custom hours", "input:sched_slots_custom")],
+        [("📅 Scheduled queue", "sched_list"), ("Menu", "home")],
+    ]
     return "\n\n".join(lines), keyboard(rows)
 
 
@@ -2803,9 +2867,19 @@ def scheduled_item_page(control, sched_id):
         title,
         tr("Publish time · {0}", when),
     ]
+    try:
+        chk = scheduled_posts.quality_check(
+            control.db, item["owner"], item["kind"], item["target_id"], item["locale"],
+            with_image=bool(item["with_image"]), include_source=bool(item["include_source"]),
+        )
+        lines.append(scheduled_posts.format_checklist(chk))
+    except ScoutError:
+        pass
     return "\n\n".join(lines), keyboard([
-        [("🚀 Publish now", f"sched_now:{sched_id}"), ("❌ Cancel schedule", f"sched_cancel:{sched_id}")],
-        [("📅 Scheduled queue", "sched_list"), ("Menu", "home")],
+        [("⬆️ Move earlier", f"sched_swap:{sched_id}:up"), ("⬇️ Move later", f"sched_swap:{sched_id}:down")],
+        [("⏭ Next free slot", f"sched_bump:{sched_id}"), ("🚀 Publish now", f"sched_now:{sched_id}")],
+        [("❌ Cancel schedule", f"sched_cancel:{sched_id}"), ("📅 Scheduled queue", "sched_list")],
+        [("Menu", "home")],
     ])
 
 
@@ -3083,13 +3157,37 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
             raise ValueError
         scheduled_posts.set_news_alerts(control.db, data.endswith(":1"))
         return navigation(control, "alerts")
+    if data in {"daily_digest:0", "daily_digest:1"}:
+        if not operator():
+            raise ValueError
+        scheduled_posts.set_daily_digest(control.db, data.endswith(":1"))
+        return navigation(control, "alerts")
     if data == "sched_list":
         if not operator():
             raise ValueError
         return scheduled_queue_page(control, user_id)
+    if data == "sched_slots":
+        if not operator():
+            raise ValueError
+        return scheduled_slots_page(control)
+    if match := re.fullmatch(r"sched_preset:(3|4|5)", data):
+        if not operator():
+            raise ValueError
+        scheduled_posts.set_slots(control.db, list(scheduled_posts.SLOT_PRESETS[match[1]]))
+        return scheduled_slots_page(control)
     if match := re.fullmatch(r"sched_item:(\d+)", data):
         if not operator():
             raise ValueError
+        return scheduled_item_page(control, positive(match[1]))
+    if match := re.fullmatch(r"sched_swap:(\d+):(up|down)", data):
+        if not operator():
+            raise ValueError
+        scheduled_posts.swap_order(control.db, positive(match[1]), match[2])
+        return scheduled_queue_page(control, user_id)
+    if match := re.fullmatch(r"sched_bump:(\d+)", data):
+        if not operator():
+            raise ValueError
+        scheduled_posts.bump_to_next_slot(control.db, positive(match[1]))
         return scheduled_item_page(control, positive(match[1]))
     if match := re.fullmatch(r"sched_cancel:(\d+)", data):
         if not operator():
@@ -3099,7 +3197,39 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
     if match := re.fullmatch(r"sched_pick:(ready|x2tg):(\d+):(en|fa):(img|txt|auto):(src|nosrc)", data):
         if not operator():
             raise ValueError
-        return schedule_picker_page(match[1], positive(match[2]), match[3], match[4], match[5])
+        return schedule_picker_page(match[1], positive(match[2]), match[3], match[4], match[5],
+                                    control=control, owner=user_id)
+    if match := re.fullmatch(r"sched_next:(ready|x2tg):(\d+):(en|fa):(img|txt|auto):(src|nosrc)", data):
+        if not operator():
+            raise ValueError
+        kind, tid, locale, media_mode, src_mode = match[1], positive(match[2]), match[3], match[4], match[5]
+        publish_at, short_lbl = scheduled_posts.next_free_slot(control.db)
+        if kind == "ready":
+            sid = scheduled_posts.schedule_ready(
+                control.db, user_id, tid, locale,
+                with_image=(media_mode == "img"),
+                include_source=(src_mode == "src"),
+                publish_at=publish_at,
+            )
+        else:
+            sid = scheduled_posts.schedule_x2tg(
+                control.db, user_id, tid,
+                include_source=(src_mode == "src"),
+                publish_at=publish_at,
+            )
+        lines = [tr("✅ Added to next free slot · {0} Tehran", short_lbl)]
+        try:
+            chk = scheduled_posts.quality_check(
+                control.db, user_id, kind, tid, locale,
+                with_image=(media_mode == "img"), include_source=(src_mode == "src"),
+            )
+            lines.append(scheduled_posts.format_checklist(chk))
+        except ScoutError:
+            pass
+        return "\n\n".join(lines), keyboard([
+            [("📅 Scheduled queue", "sched_list"), ("❌ Undo", f"sched_cancel:{sid}")],
+            [("✍️ Ready posts", "desk"), ("Menu", "home")],
+        ])
     if match := re.fullmatch(r"sched_set:(ready|x2tg):(\d+):(en|fa):(img|txt|auto):(src|nosrc):(in_2h|in_4h|t_11|t_18|t_21)", data):
         if not operator():
             raise ValueError
@@ -3108,30 +3238,41 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         )
         publish_at, when_str = scheduled_posts.compute_slot(slot_key)
         if kind == "ready":
-            scheduled_posts.schedule_ready(
+            sid = scheduled_posts.schedule_ready(
                 control.db, user_id, tid, locale,
                 with_image=(media_mode == "img"),
                 include_source=(src_mode == "src"),
                 publish_at=publish_at,
             )
         else:
-            scheduled_posts.schedule_x2tg(
+            sid = scheduled_posts.schedule_x2tg(
                 control.db, user_id, tid,
                 include_source=(src_mode == "src"),
                 publish_at=publish_at,
             )
-        return tr("✅ Scheduled for {0}\n\nScout will publish this post to @TheMissAI automatically.", when_str), keyboard([
-            [("📅 Scheduled queue", "sched_list"), ("✍️ Ready posts", "desk")],
-            [("Menu", "home")],
+        lines = [tr("✅ Scheduled for {0}\n\nScout will publish this post to @TheMissAI automatically.", when_str)]
+        try:
+            chk = scheduled_posts.quality_check(
+                control.db, user_id, kind, tid, locale,
+                with_image=(media_mode == "img"), include_source=(src_mode == "src"),
+            )
+            lines.append(scheduled_posts.format_checklist(chk))
+        except ScoutError:
+            pass
+        return "\n\n".join(lines), keyboard([
+            [("📅 Scheduled queue", "sched_list"), ("❌ Undo", f"sched_cancel:{sid}")],
+            [("✍️ Ready posts", "desk"), ("Menu", "home")],
         ])
     if match := re.fullmatch(r"previewtg:(\d+):(en|fa)", data):
         _, channel, text, token = channel_posts.preview(control.db, user_id, positive(match[1]), match[2])
         chan_label = channel_posts.CHANNEL_HANDLE if str(channel) == "-1003508934406" else str(channel)
+        _, next_lbl = scheduled_posts.next_free_slot(control.db)
         return text, keyboard([
             [(tr("Approve and publish to {0}", chan_label), f"sendtg:{match[1]}:{match[2]}:{token}")],
+            [(f"➕ {next_lbl}", f"sched_next:ready:{match[1]}:{match[2]}:txt:src"),
+             ("⏰ Pick time", f"sched_pick:ready:{match[1]}:{match[2]}:txt:src")],
             [(tr("Publish without source link"), f"sendtg:{match[1]}:{match[2]}:{token}:txt:nosrc"),
-             ("⏰ Schedule publish", f"sched_pick:ready:{match[1]}:{match[2]}:txt:src")],
-            [("Cancel", f"posts:Telegram:{match[1]}:{match[2]}")],
+             ("Cancel", f"posts:Telegram:{match[1]}:{match[2]}")],
         ])
     if match := re.fullmatch(r"request:(view|use|discard):(\d+)", data):
         if not operator():
@@ -3874,7 +4015,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 media_bytes=media_bytes, media_ext=media_ext,
             )
             row = x_to_telegram.get_draft(control.db, owner, draft_id)
-            await send_x2tg_preview(message, row)
+            await send_x2tg_preview(message, row, db=control.db)
         except (ScoutError, ValueError) as error:
             body = translated_error(error) if isinstance(error, ScoutError) else tr("Check the value and reply again.")
             await message.answer(body, reply_markup=keyboard([[("🔁 X → Telegram", "x2tg"), ("Menu", "home")]]),
@@ -3953,7 +4094,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     media_kind="photo", media_file_id=None, media_bytes=img_bytes, media_ext=ext,
                 )
                 updated = x_to_telegram.get_draft(control.db, owner, draft_id)
-                await send_x2tg_preview(message, updated)
+                await send_x2tg_preview(message, updated, db=control.db)
             except (ScoutError, ValueError) as error:
                 body = translated_error(error) if isinstance(error, ScoutError) else tr("Image generation did not return a valid image. Try again.")
                 await message.answer(body, reply_markup=keyboard([[("🔁 X → Telegram", "x2tg"), ("Menu", "home")]]),
@@ -3966,7 +4107,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 with control.db:
                     control.db.execute("DELETE FROM strategy_replies WHERE owner=?", (owner,))
                 row = x_to_telegram.get_draft(control.db, owner, draft_id)
-                await send_x2tg_preview(message, row)
+                await send_x2tg_preview(message, row, db=control.db)
             except (ScoutError, ValueError) as error:
                 body = translated_error(error) if isinstance(error, ScoutError) else tr("Check the value and reply again.")
                 await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
@@ -3985,7 +4126,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                      and bot_strategy.reply_field(control.db, owner, parent.message_id))
         active_prompt = bot_strategy.active_field(control.db, owner)
         active_x2tg = (not reply_hit and active_prompt
-                       and (active_prompt in {"x2tg", "quick_idea"}
+                       and (active_prompt in {"x2tg", "quick_idea", "sched_slots_custom"}
                             or active_prompt.startswith(("x2tg_revise:", "x2tg_edit:", "x2tg_link:", "edit:", "ask:", "manual:", "follow:")))
                        and (message.text or "").strip().casefold() not in {"menu", "منو", "cancel", "انصراف"})
         field = reply_hit or (active_prompt if active_x2tg else None)
@@ -4006,7 +4147,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     )
                     x_to_telegram.update_draft_text(control.db, owner, draft_id, revised)
                     updated = x_to_telegram.get_draft(control.db, owner, draft_id)
-                    await send_x2tg_preview(message, updated)
+                    await send_x2tg_preview(message, updated, db=control.db)
                 except (ScoutError, ValueError) as error:
                     body = translated_error(error) if isinstance(error, ScoutError) else tr("Check the value and reply again.")
                     await message.answer(body, reply_markup=keyboard([[("🔁 X → Telegram", "x2tg"), ("Menu", "home")]]),
@@ -4019,7 +4160,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     with control.db:
                         control.db.execute("DELETE FROM strategy_replies WHERE owner=?", (owner,))
                     updated = x_to_telegram.get_draft(control.db, owner, draft_id)
-                    await send_x2tg_preview(message, updated)
+                    await send_x2tg_preview(message, updated, db=control.db)
                 except (ScoutError, ValueError) as error:
                     body = translated_error(error) if isinstance(error, ScoutError) else tr("Use a valid HTTPS website or GitHub repository URL.")
                     await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
@@ -4036,7 +4177,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                     with control.db:
                         control.db.execute("DELETE FROM strategy_replies WHERE owner=?", (owner,))
                     updated = x_to_telegram.get_draft(control.db, owner, draft_id)
-                    await send_x2tg_preview(message, updated)
+                    await send_x2tg_preview(message, updated, db=control.db)
                 except (ScoutError, ValueError) as error:
                     body = translated_error(error) if isinstance(error, ScoutError) else tr("Check the value and reply again.")
                     await message.answer(body, link_preview_options=NO_PREVIEW, protect_content=True)
@@ -4047,6 +4188,9 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 value = message.text.strip()
                 if field == "search":
                     body, buttons = search_reports(control.db, value)
+                elif field == "sched_slots_custom":
+                    scheduled_posts.set_slots(control.db, scheduled_posts.parse_slots_text(value))
+                    body, buttons = scheduled_slots_page(control)
                 elif field == "published_link":
                     publication_history.record_link(control.db,owner,value)
                     body,buttons = published_page(control,owner,0)
@@ -4124,6 +4268,8 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 field = data.split(":", 1)[1]
                 if field == "search":
                     prompt = tr("Reply with a title, keyword or report number.")
+                elif field == "sched_slots_custom":
+                    prompt = tr("Reply with 1 to 8 Tehran posting times in HH:MM format, e.g.:\n11:30 15:30 19:00 22:00")
                 elif field == "x2tg":
                     prompt = tr("Send your X post right here:\n• Photo or video + X caption\n• X post text (+ optional tool link)\n• Or X post link (https://x.com/.../status/...)")
                 elif match := re.fullmatch(r"x2tg_revise:(\d+)", field):
@@ -4209,7 +4355,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                         x_text=raw_summary, telegram_fa=tg_fa, source_url=source_url,
                     )
                     draft_row = x_to_telegram.get_draft(control.db, query.from_user.id, draft_id)
-                    await send_x2tg_preview(message, draft_row)
+                    await send_x2tg_preview(message, draft_row, db=control.db)
                 except (ScoutError, ValueError) as error:
                     body = translated_error(error) if isinstance(error, ScoutError) else tr("Check the value and reply again.")
                     await message.answer(body, reply_markup=keyboard([[("🔥 Picks", "shortlist"), ("Menu", "home")]]),
@@ -4232,7 +4378,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 return
             if match := re.fullmatch(r"x2tg_view:(\d+)", data):
                 row = x_to_telegram.get_draft(control.db, query.from_user.id, positive(match[1]))
-                await send_x2tg_preview(message, row)
+                await send_x2tg_preview(message, row, db=control.db)
                 await query.answer()
                 return
             if match := re.fullmatch(r"x2tg_pub:(\d+):(src|nosrc)", data):
@@ -4274,7 +4420,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                         media_kind="photo", media_file_id=None, media_bytes=img_bytes, media_ext=ext,
                     )
                     updated = x_to_telegram.get_draft(control.db, query.from_user.id, draft_id)
-                    await send_x2tg_preview(message, updated)
+                    await send_x2tg_preview(message, updated, db=control.db)
                 except (ScoutError, ValueError) as error:
                     body = translated_error(error) if isinstance(error, ScoutError) else tr("Image generation did not return a valid image. Try again.")
                     await message.answer(body, reply_markup=keyboard([[("🔁 X → Telegram", "x2tg"), ("Menu", "home")]]),
@@ -4289,7 +4435,7 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 )
                 x_to_telegram.update_draft_text(control.db, query.from_user.id, draft_id, tg_fa)
                 updated = x_to_telegram.get_draft(control.db, query.from_user.id, draft_id)
-                await send_x2tg_preview(message, updated)
+                await send_x2tg_preview(message, updated, db=control.db)
                 return
             if match := re.fullmatch(r"x2tg_del:(\d+)", data):
                 x_to_telegram.discard_draft(control.db, query.from_user.id, positive(match[1]))
@@ -4322,10 +4468,12 @@ def make_dispatcher(control, bot_id: int, allowed: frozenset[int]):
                 photo = channel_posts.ready_image(control.db, query.from_user.id, job_num)
                 if photo and channel_posts.units(shown_text) <= channel_posts.CAPTION_LIMIT:
                     img_bytes, suffix = photo
+                    _, next_lbl = scheduled_posts.next_free_slot(control.db)
                     preview_kb = keyboard([
-                        [(tr("🖼 Publish with image + link"), f"sendtg:{job_num}:{locale}:{token}:img:src")],
+                        [(tr("🖼 Publish with image + link"), f"sendtg:{job_num}:{locale}:{token}:img:src"),
+                         (f"➕ {next_lbl}", f"sched_next:ready:{job_num}:{locale}:img:src")],
                         [(tr("🖼 Publish with image (no link)"), f"sendtg:{job_num}:{locale}:{token}:img:nosrc"),
-                         ("⏰ Schedule publish", f"sched_pick:ready:{job_num}:{locale}:img:src")],
+                         ("⏰ Pick time", f"sched_pick:ready:{job_num}:{locale}:img:src")],
                         [(tr("📝 Text only + link"), f"sendtg:{job_num}:{locale}:{token}:txt:src"),
                          (tr("📝 Text only (no link)"), f"sendtg:{job_num}:{locale}:{token}:txt:nosrc")],
                         [("Cancel", f"posts:Telegram:{job_num}:{locale}")],
@@ -4539,6 +4687,29 @@ async def send_notifications(bot, control, allowed):
                             pass
             except Exception as error:
                 logging.getLogger(__name__).warning("Idea alert tick error: %s", type(error).__name__)
+            try:
+                digest = scheduled_posts.claim_daily_digest(control.db, allowed)
+                if digest:
+                    for uid in sorted(allowed):
+                        with language_context(control, uid):
+                            lines = [
+                                tr("☀️ Daily @TheMissAI Plan · {0}", digest["day"]),
+                                tr("Ready drafts · {0} News · {1} Telegram posts", digest["ready_news"], digest["ready_tg"]),
+                                tr("Today's queue · {0} scheduled · {1} open slots", digest["scheduled"], digest["empty_today"]),
+                            ]
+                            if digest["highlights"]:
+                                lines.append("\n".join(digest["highlights"]))
+                            kb = keyboard([
+                                [("📰 News", "ready:News"), ("✍️ Ready posts", "desk")],
+                                [("📅 Scheduled queue", "sched_list")],
+                            ])
+                            try:
+                                await bot.send_message(uid, "\n\n".join(lines), reply_markup=kb,
+                                                       link_preview_options=NO_PREVIEW, protect_content=True)
+                            except (TelegramAPIError, OSError, TimeoutError):
+                                pass
+            except Exception as error:
+                logging.getLogger(__name__).warning("Daily digest tick error: %s", type(error).__name__)
         notice = inbox.claim(control.db, allowed | team.admins())
         if notice:
             token = role_context.set(team.role(notice.user_id, allowed))

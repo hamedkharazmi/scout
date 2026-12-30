@@ -1193,5 +1193,45 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                     scheduled_posts.set_news_alerts(db, False)
                     self.assertFalse(scheduled_posts.news_alerts_enabled(db))
                     self.assertIsNone(scheduled_posts.claim_news_alert(db, frozenset({123, 456})))
+
+                    # 8. Buffer-style auto-spaced slots, Today's Channel Plan, reorder, bump, checklist, daily digest
+                    parsed = scheduled_posts.parse_slots_text("۱۱:۳۰، ۱۵:۳۰ 19:00 22:00")
+                    self.assertEqual(parsed, ["11:30", "15:30", "19:00", "22:00"])
+                    scheduled_posts.set_slots(db, parsed)
+                    # Anchor at 10:00 Tehran (06:30 UTC)
+                    t10_tehran = datetime(2026, 12, 30, 6, 30, tzinfo=UTC).timestamp()
+                    s1_ts, s1_lbl = scheduled_posts.next_free_slot(db, now=t10_tehran)
+                    self.assertIn("11:30", s1_lbl)
+                    d1 = x_to_telegram.save_draft(db, 456, x_text="Tool Alpha free", telegram_fa="🔥 ابزار رایگان آلفا\n\n🔹 تست", source_url="https://alpha.example.org/")
+                    d2 = x_to_telegram.save_draft(db, 456, x_text="Tool Beta free", telegram_fa="🔥 ابزار رایگان بتا\n\n🔹 تست")
+                    sc1 = scheduled_posts.schedule_x2tg(db, 456, d1, include_source=True, publish_at=s1_ts)
+                    # Next free slot MUST skip 11:30 and land on 15:30!
+                    s2_ts, s2_lbl = scheduled_posts.next_free_slot(db, now=t10_tehran)
+                    self.assertIn("15:30", s2_lbl)
+                    sc2 = scheduled_posts.schedule_x2tg(db, 456, d2, include_source=False, publish_at=s2_ts)
+                    plan = scheduled_posts.today_plan(db, now=t10_tehran)
+                    self.assertEqual(plan["scheduled_count"], 2)
+                    self.assertEqual(plan["empty_today"], 2)
+                    self.assertEqual([s["status"] for s in plan["slots"]], ["scheduled", "scheduled", "empty", "empty"])
+                    # Swap order swaps timestamps cleanly
+                    self.assertTrue(scheduled_posts.swap_order(db, sc2, "up"))
+                    t_sc2 = db.execute("SELECT publish_at FROM scheduled_channel_posts WHERE id=?", (sc2,)).fetchone()[0]
+                    self.assertEqual(t_sc2, s1_ts)
+                    # Bump moves item forward to 19:00
+                    bumped_ts, bumped_lbl = scheduled_posts.bump_to_next_slot(db, sc1, now=t10_tehran)
+                    self.assertIn("19:00", bumped_lbl)
+                    self.assertGreater(bumped_ts, s2_ts)
+                    # Quality checklist detects missing link on d2 vs present link on d1
+                    chk1 = scheduled_posts.quality_check(db, 456, "x2tg", d1, include_source=True, now=t10_tehran)
+                    chk2 = scheduled_posts.quality_check(db, 456, "x2tg", d2, include_source=True, now=t10_tehran)
+                    self.assertTrue(chk1["has_link"])
+                    self.assertFalse(chk2["has_link"])
+                    self.assertIn("Tool link: Yes", scheduled_posts.format_checklist(chk1))
+                    self.assertIn("No tool link", scheduled_posts.format_checklist(chk2))
+                    # Daily digest fires once at 10:00 Tehran and not again the same day
+                    dig = scheduled_posts.claim_daily_digest(db, frozenset({123, 456}), now=t10_tehran)
+                    self.assertIsNotNone(dig)
+                    self.assertEqual(dig["scheduled"], 2)
+                    self.assertIsNone(scheduled_posts.claim_daily_digest(db, frozenset({123, 456}), now=t10_tehran))
                 finally:
                     owner_context.reset(tok)
