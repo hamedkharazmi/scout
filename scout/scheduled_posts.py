@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 from . import channel_posts, inbox, post_desk, publication_history, x_to_telegram
@@ -69,13 +70,14 @@ CREATE TABLE IF NOT EXISTS bot_digest_sent (
 
 def initialize(db):
     db.executescript(SCHEMA)
-    cols = {row[1] for row in db.execute("PRAGMA table_info(bot_news_alerts)")}
-    if "title" not in cols:
-        db.execute("ALTER TABLE bot_news_alerts ADD COLUMN title TEXT")
-    pref_cols = {row[1] for row in db.execute("PRAGMA table_info(bot_alert_prefs)")}
-    if "daily_digest" not in pref_cols:
-        db.execute("ALTER TABLE bot_alert_prefs ADD COLUMN daily_digest INTEGER NOT NULL DEFAULT 1")
-    db.execute("INSERT OR IGNORE INTO bot_alert_prefs(id, news_alerts, daily_digest) VALUES (1, 1, 1)")
+    with nullcontext() if db.in_transaction else db:
+        cols = {row[1] for row in db.execute("PRAGMA table_info(bot_news_alerts)")}
+        if "title" not in cols:
+            db.execute("ALTER TABLE bot_news_alerts ADD COLUMN title TEXT")
+        pref_cols = {row[1] for row in db.execute("PRAGMA table_info(bot_alert_prefs)")}
+        if "daily_digest" not in pref_cols:
+            db.execute("ALTER TABLE bot_alert_prefs ADD COLUMN daily_digest INTEGER NOT NULL DEFAULT 1")
+        db.execute("INSERT OR IGNORE INTO bot_alert_prefs(id, news_alerts, daily_digest) VALUES (1, 1, 1)")
 
 
 def news_alerts_enabled(db) -> bool:
