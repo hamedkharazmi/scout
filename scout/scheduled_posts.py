@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS bot_alert_prefs (
     news_alerts INTEGER NOT NULL DEFAULT 1 CHECK(news_alerts IN (0, 1)),
     daily_digest INTEGER NOT NULL DEFAULT 1 CHECK(daily_digest IN (0, 1))
 );
-INSERT OR IGNORE INTO bot_alert_prefs(id, news_alerts, daily_digest) VALUES (1, 1, 1);
 CREATE TABLE IF NOT EXISTS bot_schedule_slots (
     id INTEGER PRIMARY KEY CHECK(id=1),
     slots_json TEXT NOT NULL
@@ -76,6 +75,7 @@ def initialize(db):
     pref_cols = {row[1] for row in db.execute("PRAGMA table_info(bot_alert_prefs)")}
     if "daily_digest" not in pref_cols:
         db.execute("ALTER TABLE bot_alert_prefs ADD COLUMN daily_digest INTEGER NOT NULL DEFAULT 1")
+    db.execute("INSERT OR IGNORE INTO bot_alert_prefs(id, news_alerts, daily_digest) VALUES (1, 1, 1)")
 
 
 def news_alerts_enabled(db) -> bool:
