@@ -97,7 +97,7 @@ def permitted(role, action):
         return not team_action(action)
     if role != 'editor':
         return False
-    if re.fullmatch(r'posts:(X|Telegram):[0-9]{1,18}:(en|fa)|tgbody:[0-9]+:(en|fa)', action):
+    if re.fullmatch(r'posts:(X|Telegram|News):[0-9]{1,18}:(en|fa)|tgbody:[0-9]+:(en|fa)', action):
         return True
     if re.fullmatch(r'ideas:(all|X|Telegram):[0-9]{1,5}|investigation:list:done:[0-9]{1,5}|inspect:[0-9]{1,18}:(X|Telegram):(en|fa)|inspect_claim:[0-9]{1,18}:[0-9]{1,5}:(X|Telegram):(en|fa)', action):
         return True

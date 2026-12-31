@@ -155,24 +155,22 @@ def _row_get(row, key, default=None):
         return default
 
 
+def _is_repo_or_model_url(url):
+    u = (url or "").lower()
+    return (
+        "://github.com/" in u
+        or "://raw.githubusercontent.com/" in u
+        or "://huggingface.co/" in u
+    )
+
+
 def is_news(row, copy=None):
-    """Classify a verified report as time-sensitive AI News vs evergreen tools/guides."""
+    """Classify a verified report as genuine time-sensitive AI News (excluding GitHub/HF repo drops)."""
     if copy is None and _row_get(row, "result"):
         try:
             copy = json.loads(row["result"])
         except (TypeError, ValueError):
             copy = None
-    try:
-        ev = json.loads(_row_get(row, "evaluation") or "{}")
-    except (TypeError, ValueError):
-        ev = {}
-    if ev.get("category") == "news":
-        return True
-    if isinstance(copy, dict):
-        for field in ("telegram_fa", "telegram_en"):
-            first = (copy.get(field) or "").strip().splitlines()[0] if (copy.get(field) or "").strip() else ""
-            if first and NEWS_HEADLINE.match(first):
-                return True
     try:
         attr = json.loads(_row_get(row, "attribution") or "{}")
     except (TypeError, ValueError, KeyError):
@@ -186,10 +184,27 @@ def is_news(row, copy=None):
         report = json.loads(_row_get(row, "report") or "{}")
     except (TypeError, ValueError, KeyError):
         report = {}
-    for claim in report.get("claims", ()):
-        for ev_item in claim.get("evidence", ()):
-            u = (ev_item.get("url") or "").lower()
-            if any(f"://{host}/" in u for host in NEWS_HOSTS):
+    ev_urls = [
+        (ev_item.get("url") or "").lower()
+        for claim in report.get("claims", ())
+        for ev_item in claim.get("evidence", ())
+        if ev_item.get("url")
+    ]
+    if any(f"://{host}/" in u for u in ev_urls for host in NEWS_HOSTS):
+        return True
+    # Open-source GitHub repos and Hugging Face model drops belong in Tools/Telegram, not Breaking News.
+    if ev_urls and all(_is_repo_or_model_url(u) for u in ev_urls):
+        return False
+    try:
+        ev = json.loads(_row_get(row, "evaluation") or "{}")
+    except (TypeError, ValueError):
+        ev = {}
+    if ev.get("category") == "news":
+        return True
+    if isinstance(copy, dict):
+        for field in ("telegram_fa", "telegram_en"):
+            first = (copy.get(field) or "").strip().splitlines()[0] if (copy.get(field) or "").strip() else ""
+            if first and NEWS_HEADLINE.match(first):
                 return True
     return False
 
@@ -255,36 +270,87 @@ def _canonical_url_key(url):
     return f"{host}{path}" if host else ""
 
 
-def _topic_tokens(name):
+def _topic_tokens(name, url=""):
     cleaned = re.sub(r"^\[(Both|X|Telegram)\]\s*", "", name or "")
-    return {
-        tok for tok in re.findall(r"[a-z0-9][a-z0-9.-]*", cleaned.casefold())
-        if len(tok) >= 3 and tok not in TOPIC_STOPWORDS
-    }
+    extra = ""
+    if url:
+        parts = urlsplit(url)
+        seg = [s for s in parts.path.split("/") if s and s.lower() not in ("releases", "blob", "tree", "main", "master", "docs", "blog")]
+        extra = " ".join(seg[-2:])
+    raw_tokens = re.findall(r"[a-z0-9][a-z0-9._-]*", f"{cleaned} {extra}".casefold())
+    tokens = set()
+    for tok in raw_tokens:
+        tok = tok.strip("._-")
+        if len(tok) >= 3 and tok not in TOPIC_STOPWORDS and tok not in ("github", "huggingface", "hugging", "face", "gguf", "com", "org", "www", "http", "https"):
+            tokens.add(tok)
+            # Also split hyphenated model names (e.g. muse-glimmer-1.5-30b -> muse-glimmer)
+            parts_h = [p for p in re.split(r"[-._]+", tok) if len(p) >= 3 and p not in TOPIC_STOPWORDS and p not in ("gguf", "int4", "fp8", "awq", "gptq", "abliterated", "chips", "ora", "python", "desktop", "studio", "wrapper", "comfyui")]
+            if len(parts_h) >= 2:
+                tokens.add(f"{parts_h[0]}-{parts_h[1]}")
+            for p in parts_h:
+                if len(p) >= 4 and not p.isdigit():
+                    tokens.add(p)
+    return tokens
 
 
-def dedupe_ready(items):
-    """Collapse cross-source duplicate launches (same official URL or strong named-model overlap)."""
-    # Prefer items that already have written copy, then newest job id.
-    ordered = sorted(items, key=lambda pair: (bool(pair[0]["result"]), pair[0]["id"]), reverse=True)
+def _distinctive_slug(url, name=""):
+    """Extract a canonical model/project family slug (e.g. 'yimu', 'muse-glimmer', 'magi-2', 'unsloth')."""
+    if url:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().removeprefix("www.")
+        if host in ("example.org", "example.com", "example.test", "docs.example.test"):
+            return ""
+        segs = [s.lower() for s in parts.path.split("/") if s]
+        if host in ("github.com", "huggingface.co") and len(segs) >= 2:
+            repo = re.sub(r"[-._](?:v\d+(?:\.\d+)?|gguf|int4|fp8|awq|abliterated|comfyui|wrapper|desktop|python|ora|chips|convrot).*$", "", segs[1])
+            repo = repo.strip("-._")
+            if len(repo) >= 4 and repo not in TOPIC_STOPWORDS:
+                return repo
+    return ""
+
+
+def _is_synthetic_fixture_url(url):
+    host = (urlsplit(url or "").hostname or "").lower()
+    return host.endswith((".example", ".test", ".invalid")) or host in ("example.org", "example.com", "docs.example.org")
+
+
+def dedupe_ready(items, *, published_inputs=frozenset()):
+    """Collapse cross-source duplicate launches (including ProjectDiscovery vs Telegram/RSS) and suppress duplicates of already-published posts."""
+    # Prefer already-published first (so duplicates of published posts get suppressed cleanly),
+    # then items that already have written copy, then newest job id.
+    ordered = sorted(
+        items,
+        key=lambda pair: (pair[0]["input_id"] in published_inputs, bool(pair[0]["result"]), pair[0]["id"]),
+        reverse=True,
+    )
     kept = []
     seen_urls = set()
+    seen_slugs = set()
     seen_tokens = []
     for row, url in ordered:
-        if row["provenance"] == "independent_fixture":
+        if _is_synthetic_fixture_url(url):
             kept.append((row, url))
             continue
         url_key = _canonical_url_key(url)
-        if url_key and url_key in seen_urls:
-            continue
-        tokens = _topic_tokens(row["name"])
-        if len(tokens) >= 2 and any(
-            len(tokens & other) >= 2 and len(tokens & other) / min(len(tokens), len(other)) >= 0.7
-            for other in seen_tokens
-        ):
+        slug = _distinctive_slug(url, row["name"])
+        tokens = _topic_tokens(row["name"], url)
+        is_dup = (
+            (url_key and url_key in seen_urls)
+            or (slug and slug in seen_slugs)
+            or (
+                len(tokens) >= 2
+                and any(
+                    len(tokens & other) >= 2 and len(tokens & other) / min(len(tokens), len(other)) >= 0.6
+                    for other in seen_tokens
+                )
+            )
+        )
+        if is_dup:
             continue
         if url_key:
             seen_urls.add(url_key)
+        if slug:
+            seen_slugs.add(slug)
         if len(tokens) >= 2:
             seen_tokens.append(tokens)
         kept.append((row, url))
@@ -303,12 +369,17 @@ def ready_reports(db, user_id):
     reviewers = owners or (user_id,)
     rows = {}
     for reviewer in reviewers:
-        for row in db.execute(REPORT + DELIVERED + " ORDER BY j.id DESC LIMIT 40", (reviewer,)):
+        for row in db.execute(REPORT + DELIVERED + " ORDER BY j.id DESC LIMIT 80", (reviewer,)):
             if not shared or team.eligible("report", row["id"]):
                 rows[row["id"]] = row
     eligible = [(row, url) for row in sorted(rows.values(), key=lambda row: row["id"], reverse=True)
                 if (url := document(db, row))]
-    return dedupe_ready(eligible)
+    published_inputs = (
+        {r[0] for r in db.execute("SELECT input_id FROM channel_posts")}
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='channel_posts'").fetchone()
+        else frozenset()
+    )
+    return dedupe_ready(eligible, published_inputs=published_inputs)
 
 
 def legacy_writing_limit(db):

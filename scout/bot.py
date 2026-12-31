@@ -880,9 +880,9 @@ def source_conversion_page(control, days=7):
         entry = stats.setdefault(src, {"pub": 0, "neg": 0})
         entry[key] += 1
 
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publications'").fetchone():
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publication_receipts'").fetchone():
         for (iid,) in db.execute(
-            "SELECT input_id FROM telegram_publications WHERE confirmed_at>=?", (cutoff,)
+            "SELECT input_id FROM telegram_publication_receipts WHERE confirmed_at>=?", (cutoff,)
         ):
             bump(source_label(iid), "pub")
     for subj, action in db.execute(
@@ -1882,9 +1882,14 @@ def ready_page(control, owner, platform=None):
                     and row["id"] not in x_submitted
                     and (("Telegram" in post_desk.route_targets(row, value) and value.get("telegram_" + locale))
                          or "X" in post_desk.route_targets(row, value))]
+        if target == "Telegram":
+            return [(row, value) for row, value in cards
+                    if not post_desk.is_news(row, value)
+                    and "Telegram" in post_desk.route_targets(row, value)
+                    and value.get("telegram_" + locale)
+                    and row["input_id"] not in telegram_submitted]
         return [(row, value) for row, value in cards if target in post_desk.route_targets(row, value)
-                and (target == "X" and row["id"] not in x_submitted or target == "Telegram"
-                     and value.get("telegram_" + locale) and row["input_id"] not in telegram_submitted)]
+                and row["id"] not in x_submitted]
 
     lines = [tr("📰 News") if platform == "News" else tr("✍️ Ready posts")]
     rows = []
@@ -1892,13 +1897,7 @@ def ready_page(control, owner, platform=None):
         lines.append(tr("Fast-tracked AI news ready to publish ASAP."))
         for row, value in for_platform("News"):
             name = value["title"] if locale == "fa" else idea_name(row["name"], 48)
-            targets_for_row = post_desk.route_targets(row, value)
-            open_target = (
-                "Telegram"
-                if "Telegram" in targets_for_row and value.get("telegram_" + locale) and row["input_id"] not in telegram_submitted
-                else "X"
-            )
-            rows.append([(f"📰 {name[:48]}", f"posts:{open_target}:{row['id']}:{locale}")])
+            rows.append([(f"📰 {name[:48]}", f"posts:News:{row['id']}:{locale}")])
         if not rows:
             lines.append(tr("No urgent news drafts ready right now."))
         pending_news = sum(
@@ -2035,13 +2034,19 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
         if target != platform and count:
             filters.append((f"{tr(label)} · {count}", f"ready:{target}"))
     if platform:
-        cards = [(r, u, v) for r, u, v in cards if platform in post_desk.route_targets(r, v)]
+        if platform == "News":
+            cards = [(r, u, v) for r, u, v in cards if post_desk.is_news(r, v) or r["id"] == job]
+        elif platform == "Telegram":
+            cards = [(r, u, v) for r, u, v in cards
+                     if ("Telegram" in post_desk.route_targets(r, v) and not post_desk.is_news(r, v)) or r["id"] == job]
+        else:
+            cards = [(r, u, v) for r, u, v in cards if platform in post_desk.route_targets(r, v) or r["id"] == job]
         if operator():
-            telegram_submitted,x_submitted = publication_history.submitted(control.db,user_id)
-            cards = [(r,u,v) for r,u,v in cards if r["id"]==job or
-                     (platform=="Telegram" and r["input_id"] not in telegram_submitted) or
-                     (platform=="X" and r["id"] not in x_submitted)]
-        if platform == "Telegram":
+            telegram_submitted, x_submitted = publication_history.submitted(control.db, user_id)
+            cards = [(r, u, v) for r, u, v in cards if r["id"] == job or
+                     (platform in ("Telegram", "News") and r["input_id"] not in telegram_submitted) or
+                     (platform == "X" and r["id"] not in x_submitted)]
+        if platform in ("Telegram", "News"):
             field = "telegram_" + (locale or language.get())
             ready = [(r, u, v) for r, u, v in cards if v.get(field) or r["id"] == job]
             if job is not None or ready:
@@ -2059,7 +2064,7 @@ def post_page(control, user_id, job=None, locale=None, platform=None):
     report = json.loads(row["report"])
     title = value["title"] if locale == "fa" else re.sub(r"^\[(Both|X|Telegram)\]\s*", "", row["name"])
     targets = post_desk.route_targets(row, value)
-    target = platform or targets[0]
+    target = "Telegram" if platform == "News" else (platform or targets[0])
     telegram_ready = target == "Telegram" and bool(value.get("telegram_" + locale))
     field = "telegram_" + locale if telegram_ready else locale
     text = value[field].strip()
@@ -3221,7 +3226,7 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
                     continue
                 if match[3] not in post_desk.route_targets(r, v):
                     continue
-                if match[3] == "Telegram" and (not v.get("telegram_" + match[4]) or r["input_id"] in tg_sub):
+                if match[3] == "Telegram" and (post_desk.is_news(r, v) or not v.get("telegram_" + match[4]) or r["input_id"] in tg_sub):
                     continue
                 if match[3] == "X" and r["id"] in x_sub:
                     continue
@@ -3325,7 +3330,7 @@ def callback_view(control, data: str, *, user_id=None, request_key=None):
         return "\n".join(lines), keyboard([*rows, nav,
             [("Source stats", f"source_stats:{kind}:{source}"), ("Source settings", f"{back}:{source}")],
             [("Menu", "home")]])
-    if match := re.fullmatch(r"posts:(X|Telegram):(\d{1,18}):(en|fa)", data):
+    if match := re.fullmatch(r"posts:(X|Telegram|News):(\d{1,18}):(en|fa)", data):
         return post_page(control, user_id, int(match[2]) or None, match[3], match[1])
     if match := re.fullmatch(r"tgbody:(\d+):(en|fa)", data):
         return post_page(control, user_id, positive(match[1]), match[2], "Telegram")
@@ -4995,7 +5000,7 @@ async def run_bot(control):
         control.recover_notifications()
         Recommendations(control.db).recover()
         polling = asyncio.create_task(dp.start_polling(
-            bot, handle_as_tasks=False, handle_signals=False, close_bot_session=False,
+            bot, handle_as_tasks=True, handle_signals=False, close_bot_session=False,
             allowed_updates=["message", "callback_query"], polling_timeout=10,
         ))
         deliveries = asyncio.create_task(send_notifications(bot, control, allowed))

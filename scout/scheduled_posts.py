@@ -171,9 +171,9 @@ def _occupied_timestamps(db, now: float, *, exclude_id: int | None = None) -> li
         if exclude_id is not None and row[0] == exclude_id:
             continue
         occupied.append(float(row[1]))
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publications'").fetchone():
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publication_receipts'").fetchone():
         for (ts,) in db.execute(
-            "SELECT confirmed_at FROM telegram_publications WHERE confirmed_at>=?",
+            "SELECT confirmed_at FROM telegram_publication_receipts WHERE confirmed_at>=?",
             (now - 2 * 3600,),
         ):
             if ts:
@@ -421,9 +421,9 @@ def item_badges(db, item) -> str:
 def _recent_published_texts(db, now: float, days: int = 7) -> list[str]:
     cutoff = now - days * 86400
     texts = []
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publications'").fetchone():
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publication_receipts'").fetchone():
         for (txt,) in db.execute(
-            "SELECT text FROM telegram_publications WHERE confirmed_at>=?", (cutoff,)
+            "SELECT text FROM telegram_publication_receipts WHERE confirmed_at>=?", (cutoff,)
         ):
             if txt:
                 texts.append(txt.splitlines()[0])
@@ -508,9 +508,9 @@ def today_plan(db, now: float | None = None) -> dict:
     day_end_ts = day_start_ts + 86400
 
     published_today = []
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publications'").fetchone():
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='telegram_publication_receipts'").fetchone():
         for row in db.execute(
-            "SELECT confirmed_at, text FROM telegram_publications WHERE confirmed_at>=? AND confirmed_at<? ORDER BY confirmed_at ASC",
+            "SELECT confirmed_at, text FROM telegram_publication_receipts WHERE confirmed_at>=? AND confirmed_at<? ORDER BY confirmed_at ASC",
             (day_start_ts, day_end_ts),
         ):
             first = (row[1] or "").splitlines()[0].strip() if row[1] else "Published post"
@@ -708,6 +708,13 @@ def claim_news_alert(db, owners, *, max_age: float = 6 * 3600, now: float | None
         return None
     post_desk.initialize(db)
     now = time.time() if now is None else now
+    # Respect quiet night hours (00:00-08:00 Tehran) and cap at 3 breaking news alerts/day.
+    local_hour = tehran_dt(now).hour
+    if 0 <= local_hour < 8:
+        return None
+    day_floor = post_desk.utc_start(now)
+    if db.execute("SELECT count(*) FROM bot_news_alerts WHERE alerted_at>=?", (day_floor,)).fetchone()[0] >= 3:
+        return None
     cutoff = now - max_age
     if not owners:
         return None

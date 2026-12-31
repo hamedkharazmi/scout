@@ -813,8 +813,14 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
 
                     news_body, news_kb = callback_view(store.control, "ready:News", user_id=123)
                     news_cbs = [b.callback_data for row in news_kb.inline_keyboard for b in row]
-                    self.assertTrue(any(f":{jobs['news']}:" in cb for cb in news_cbs))
+                    self.assertTrue(any(cb == f"posts:News:{jobs['news']}:en" for cb in news_cbs))
                     self.assertFalse(any(f":{jobs['tool']}:" in cb for cb in news_cbs))
+
+                    # Ready Telegram strictly excludes News posts (zero mixing between News and Telegram!).
+                    _, tg_kb = callback_view(store.control, "ready:Telegram", user_id=123)
+                    tg_cbs = [b.callback_data for row in tg_kb.inline_keyboard for b in row]
+                    self.assertTrue(any(cb == f"posts:Telegram:{jobs['tool']}:en" for cb in tg_cbs))
+                    self.assertFalse(any(f":{jobs['news']}:" in cb for cb in tg_cbs))
 
                     # News is routed to Telegram ONLY (never shown under ready:X), while viral free tools/offers go to Both.
                     _, x_kb = callback_view(store.control, "ready:X", user_id=123)
@@ -1054,18 +1060,18 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                     jid, _ = store.investigation.request_editorial(eid, f"k:{eid}")
                     inv_ids.append(jid)
                     work = store.investigation.take("mock")
-                    url = "https://github.com/LocalMaxxer/LocalMaxxer"
+                    url = "https://openai.com/news/localmaxxer-launch"
                     rep = {
                         "next_action": "review",
-                        "summary": "LocalMaxxer is open-source.",
+                        "summary": "LocalMaxxer announcement.",
                         "practical_value": "Free local tool.",
                         "limitations": [],
                         "questions": [],
                         "incomplete": False,
                         "claims": [{
-                            "text": "LocalMaxxer is open-source.",
+                            "text": "LocalMaxxer launched.",
                             "status": "supported",
-                            "reason": "Confirmed on GitHub.",
+                            "reason": "Confirmed on OpenAI News.",
                             "evidence": [{"url": url, "kind": "official", "quote": "LocalMaxxer is an open source tool.", "relation": "support", "current": True, "approved_match_rule": True, "checked_at": now.isoformat()}],
                         }],
                     }
@@ -1098,12 +1104,32 @@ class NewsDeskAndXToTelegramTests(unittest.IsolatedAsyncioTestCase):
                             (kept_job, time.time(), json.dumps(copy_payload, ensure_ascii=False), time.time()),
                         )
 
-                    # 2. Breaking news alert claims once and does not repeat
-                    alert1 = scheduled_posts.claim_news_alert(db, frozenset({123, 456}))
+                    # 2. Breaking news alert claims once (daytime Tehran) and does not repeat; GitHub repos are NOT news.
+                    daytime_ts = datetime(2026, 12, 30, 8, 30, tzinfo=UTC).timestamp()  # 12:00 Tehran
+                    with db:
+                        db.execute("UPDATE bot_post_copies SET attempted_at=? WHERE job_id=?", (daytime_ts, kept_job))
+                    alert1 = scheduled_posts.claim_news_alert(db, frozenset({123, 456}), now=daytime_ts)
                     self.assertIsNotNone(alert1)
                     self.assertEqual(alert1["job_id"], kept_job)
                     self.assertEqual(alert1["kind"], "news")
-                    self.assertIsNone(scheduled_posts.claim_news_alert(db, frozenset({123, 456})))
+                    self.assertIsNone(scheduled_posts.claim_news_alert(db, frozenset({123, 456}), now=daytime_ts))
+                    # GitHub/HF repo drops are NOT classified as breaking News even if category=='news'
+                    fake_repo_row = {
+                        "name": "[Both] YiMu-v1", "provenance": "independent_fixture", "attribution": None,
+                        "evaluation": json.dumps({"category": "news"}),
+                        "report": json.dumps({"claims": [{"evidence": [{"url": "https://huggingface.co/YiMu-VidGen/YiMu-v1"}]}]}),
+                        "result": None,
+                    }
+                    self.assertFalse(post_desk.is_news(fake_repo_row))
+                    # Cross-source dedup collapses independent_fixture HF + authorized_telegram GitHub on same model
+                    dup_items = [
+                        ({"id": 190, "input_id": 1385, "name": "[Telegram] YiMu v1 avatar", "provenance": "authorized_telegram", "result": "{}"}, "https://github.com/yimu-vidgen/yimu"),
+                        ({"id": 188, "input_id": 1382, "name": "[Both] YiMu-VidGen/YiMu-v1 · Hugging Face", "provenance": "independent_fixture", "result": "{}"}, "https://huggingface.co/YiMu-VidGen/YiMu-v1"),
+                    ]
+                    self.assertEqual(len(post_desk.dedupe_ready(dup_items)), 1)
+                    # Publishing one copy suppresses the duplicate input_id cleanly
+                    kept_after_pub = post_desk.dedupe_ready(dup_items, published_inputs=frozenset({1382}))
+                    self.assertEqual([r["input_id"] for r, _ in kept_after_pub], [1382])
 
                     # 3. Ready-post cover image with reference logo
                     class DummyRefCodex:
